@@ -1,5 +1,7 @@
 // Smart camera: names objects and brands (things-worker.js) and the faces you have added (face-api).
-import { THING_NAMES, NO_BRAND, PERSON } from './names.js';
+import { THING_NAMES, FINE_NAMES, FINER, NO_BRAND, PERSON } from './names.js';
+import { BRANDS } from './brands.js';
+import { TYPES } from './types.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), still = $('still'), overlay = $('overlay'), pen = overlay.getContext('2d');
@@ -8,7 +10,7 @@ const FACE_GAP = 0.04;       // the best match must beat the next person by this
 const THING_LIMIT = 0.87;    // how alike two fingerprints must be to count as the same taught thing
 const PRINT = 768;           // numbers in a fingerprint
 let totalBytes = 35.7e6;     // a first guess; grows if the graphics files are the ones needed
-const MORE_BYTES = 88.2e6;   // what follows in the background: exact names, brands, reading, faces
+const MORE_BYTES = 90.3e6;   // what follows in the background: exact names, brands, reading, faces
 
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
@@ -19,13 +21,14 @@ let people = store.get('smartcam.people', []);     // [{id, name, thumb, faces:[
 let things = store.get('smartcam.things', []);     // [{id, name, thumb, prints:[text]}], taught by the person
 let tracks = [], nextId = 1, stream = null, facing = 'environment', mirror = false;
 let mode = 'start', ready = null, worker = null, job = 0, naming = null, sample = null, saver = null;
+let sightings = store.get('smartcam.seen', {});     // where each taught thing was last seen: { id: { at, place, pic } }
 let session = 0, sceneText = '', spot = null, talk = false, aim = null;
 let smart = null, facesUp = null, smartOn = false, facesOn = false;     // the background half: promises, and whether they are in
 
 const setMode = m => {
   mode = m; document.body.dataset.mode = m;
   $('start').hidden = m !== 'start'; $('stage').hidden = m === 'start';
-  $('btnFlip').hidden = m !== 'live'; $('talkRow').hidden = !window.speechSynthesis;
+  $('btnFlip').hidden = $('btnPick').hidden = m !== 'live'; $('talkRow').hidden = !window.speechSynthesis;
   $('btnExit').hidden = !stream; $('ask').hidden = true; spot = aim = guess = null;
 };
 let toastTimer;
@@ -137,9 +140,9 @@ function load() {
 /* ---------- finding things ---------- */
 
 const WHOLE = [0, 0, 1, 1];
-async function findThings(source, parts, looks = [], careful = false, area = WHOLE) {
+async function findThings(source, parts, looks = [], careful = false, area = WHOLE, want = null) {
   const bitmap = await createImageBitmap(source);
-  return ask('find', { bitmap, parts, area, looks, careful }, [bitmap]);
+  return ask('find', { bitmap, parts, area, looks, careful, want }, [bitmap]);
 }
 async function lookAt(source, looks) {
   const bitmap = await createImageBitmap(source);
@@ -174,11 +177,12 @@ const minScore = () => 0.65 - $('sens').value / 100 * 0.45;
 // One object can come back twice, under two names or from two close-ups; keep the surer one.
 function tidy(found) {
   const keep = [];
-  for (const f of found.filter(f => f.score >= minScore()).sort((a, b) => b.score - a.score))
+  for (const f of found.filter(f => f.score >= (hunt?.classes.has(f.name) || hunt?.parents?.has(f.name) ? 0.3 : minScore())).sort((a, b) => b.score - a.score))
     if (!keep.some(k => iou(k.box, f.box) > (k.name === f.name ? 0.45 : 0.75))) keep.push(f);
   return keep;
 }
 const within = (b, p) => b[0] >= p[0] - 0.01 && b[1] >= p[1] - 0.01 && b[0] + b[2] <= p[0] + p[2] + 0.01 && b[1] + b[3] <= p[1] + p[3] + 0.01;
+const outside = ([x, y, w, h]) => x + w / 2 < 0 || x + w / 2 > 1 || y + h / 2 < 0 || y + h / 2 > 1;
 const newTrack = (kind, f, hits) => ({ id: nextId++, kind, name: f.name, box: f.box, at: [...f.box], score: f.score, hits, missed: 0, tally: { [f.name]: f.score }, wide: !f.zoom, near: f.near,
   votes: [], faces: [], who: null, looks: 0, lookedAt: 0, readAt: 0, print: null, better: null, exact: null, maybe: [], brand: null, hunch: null, words: null, mine: null, called: null });
 
@@ -202,7 +206,7 @@ function update(kind, found, instant, wide = true, zoom = []) {
     if (f.face) recognise(best, f.face, instant);
   }
   // Something is only missed if this pass looked where it should have been.
-  for (const t of free) if (t.wide ? wide : zoom.some(p => within(t.box, p))) t.missed++;
+  for (const t of free) if (outside(t.box) || (t.wide ? wide : zoom.some(p => within(t.box, p)))) t.missed++;
   tracks = tracks.filter(t => t.kind !== kind || t.missed < (t.hits > 3 ? 5 : 2));
 }
 
@@ -307,7 +311,7 @@ function visible() {
 let guess = null, hunch = null, guessAt = 0, guessRead = 0, emptySince = 0;
 function toGuess(area) {
   const now = performance.now();
-  if (aim || !smartOn) { emptySince = 0; guess = hunch = null; return null; }
+  if (aim || !smartOn || hunt) { emptySince = 0; guess = hunch = null; return null; }
   emptySince ||= now;
   if (now - emptySince < 500 || now - guessAt < 350) return null;
   guessAt = now;
@@ -317,9 +321,9 @@ function toGuess(area) {
   return { id: 0, any: true, read, box: [Math.max(0, x - w / 2), Math.max(0, y - h / 2), w, h] };
 }
 function takeGuess(look, seen) {
-  if (aim || !seen) return;
-  // A name is said only when two looks in a row agree. Printed brands are believed at once and kept while looking.
-  const name = seen.sure > 0.12 ? seen.exact : null, agreed = name && name === hunch, print = seen.brand?.how === 'print' ? seen.brand : null, now = performance.now();
+  if (aim || !seen || hunt) return;
+  // A name is said when two looks in a row agree, or one is very clear. Printed brands are believed at once and kept while looking.
+  const name = seen.clear ? seen.exact : null, agreed = name && (name === hunch || seen.sure > 0.15), print = seen.brand?.how === 'print' ? seen.brand : null, now = performance.now();
   hunch = name;
   if (guess && now - guess.seenAt > 4000) guess = null;
   if (!agreed && !print) return;
@@ -338,12 +342,17 @@ async function thingLoop(s) {
     const wide = cost < 160 || n % 3 < 2, close = cost < 160 || !wide, middleLook = toGuess(area);
     const looks = middleLook ? [middleLook] : cost < 160 ? toLook(2) : n % 2 || aim?.looks < 3 ? toLook(1) : [];
     try {
-      const { found, seen } = await findThings(video, [...(wide ? [area] : []), ...(close ? [zoom] : [])], looks, false, area);
+      follow();
+      const from = [...drift], { found, seen, spot } = await findThings(video, [...(wide ? [area] : []), ...(close ? [zoom] : [])], looks, false, area, toSeek(area, n));
       if (!running(s)) return;
-      const all = found.flatMap(({ part, found }) => found.map(f => ({ ...f, zoom: part[2] < area[2] - 0.001 })));
-      update('thing', tidy(all), false, wide, close ? [zoom] : []); learn(seen);
+      // The camera has moved on while this picture was studied: move the answers along with it.
+      follow();
+      const dx = drift[0] - from[0], dy = drift[1] - from[1], along = ([x, y, w, h]) => [x + dx, y + dy, w, h];
+      const all = found.flatMap(({ part, found }) => found.map(f => ({ ...f, box: along(f.box), zoom: part[2] < area[2] - 0.001 })));
+      update('thing', tidy(all), false, wide, close ? [along(zoom)] : []); learn(seen);
       if (middleLook) takeGuess(middleLook, seen.find(v => v.id === 0));
-      list(); fails = 0;
+      sought(spot && along(spot)); noteSightings(); list(); fails = 0;
+      if (smartOn && performance.now() - placeAt > (place ? 5000 : 2500)) { placeAt = performance.now(); takePlace(await whereAmI(video, area), 0.5); }
     } catch (e) {
       console.warn('Object pass failed', e);
       // The graphics chip can drop out, for example after the phone sleeps: carry on with the processor.
@@ -353,6 +362,187 @@ async function thingLoop(s) {
     cost = cost * 0.8 + took * 0.2;
     await nap(Math.max(15, 60 - took));
   }
+}
+
+/* ---------- keeping names on things while the phone moves ---------- */
+
+// Compares each camera frame, at thumbnail size, with one held from a moment ago, to see how far the view has slid.
+// Holding on to one frame until the view has clearly moved keeps small errors from adding up.
+const TINY_W = 96, tiny = document.createElement('canvas'), sight = tiny.getContext('2d', { willReadFrequently: true });
+let drift = [0, 0], held = null, frameTime = -1;
+function follow() {
+  if (video.readyState < 2 || video.currentTime === frameTime) return;
+  frameTime = video.currentTime;
+  const W = TINY_W, H = Math.max(24, Math.round(W * video.videoHeight / video.videoWidth / 2) * 2);
+  if (tiny.width !== W || tiny.height !== H) { tiny.width = W; tiny.height = H; held = null; }
+  sight.drawImage(video, 0, 0, W, H);
+  const [x, y] = moved(shades(sight.getImageData(0, 0, W, H).data, W, H));
+  if (!x && !y) return;
+  const dx = x / W, dy = y / H;
+  drift[0] += dx; drift[1] += dy;
+  const move = b => { b[0] += dx; b[1] += dy; };
+  for (const t of guess ? [...tracks, guess] : tracks) { move(t.box); move(t.at); }
+  if (hunt?.box) move(hunt.box);
+}
+// How far the view slid since the last frame, in thumbnail dots.
+function moved(now) {
+  if (!held) { held = { frame: now, at: [0, 0], speed: [0, 0] }; return [0, 0]; }
+  const { at, speed } = held, to = slide(held.frame, now, [at[0] + speed[0], at[1] + speed[1]]);
+  if (!to) { held = null; return moved(now); }               // a new view altogether
+  const step = [to[0] - at[0], to[1] - at[1]];
+  if (Math.hypot(...step) < 0.08) return [0, 0];              // camera noise
+  held = Math.hypot(...to) > 5 ? { frame: now, at: [0, 0], speed: step } : { frame: held.frame, at: to, speed: step };
+  return step;
+}
+// Brightness at full and half size.
+function shades(d, W, H) {
+  const full = new Uint8Array(W * H), half = new Uint8Array(W * H / 4);
+  for (let i = 0, j = 0; j < full.length; i += 4, j++) full[j] = (d[i] * 77 + d[i + 1] * 151 + d[i + 2] * 28) >> 8;
+  for (let y = 0; y < H / 2; y++) for (let x = 0; x < W / 2; x++) { const p = 2 * y * W + 2 * x; half[y * W / 2 + x] = (full[p] + full[p + 1] + full[p + W] + full[p + W + 1]) >> 2; }
+  return { full, half, W, H };
+}
+// How badly two frames agree when one is slid by dx, dy. Differences are capped, so something moving by itself counts for little.
+function miss(p, q, W, H, dx, dy) {
+  let sum = 0;
+  const x0 = Math.max(0, dx), x1 = Math.min(W, W + dx), y0 = Math.max(0, dy), y1 = Math.min(H, H + dy);
+  for (let y = y0; y < y1; y++) for (let x = x0, i = y * W + x0, j = (y - dy) * W + x0 - dx; x < x1; x++, i++, j++) { const d = q[i] - p[j], e = d < 0 ? -d : d; sum += e > 36 ? 36 : e; }
+  return sum / ((x1 - x0) * (y1 - y0));
+}
+// The slide that makes two frames agree best, or null when nothing does. start: a guess to begin from.
+function slide(a, b, start) {
+  const { W, H } = a, known = new Map(), most = [W / 2 - 8, H / 2 - 8];
+  const at = (x, y) => { if (Math.abs(x) > most[0] || Math.abs(y) > most[1]) return 99; const k = x * 999 + y; if (!known.has(k)) known.set(k, miss(a.full, b.full, W, H, x, y)); return known.get(k); };
+  // Walk downhill to the nearest best fit.
+  const walk = (x, y) => {
+    for (let n = 0; n < 24; n++) {
+      let bx = x, by = y, low = at(x, y);
+      for (const [i, j] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (at(x + i, y + j) < low) { low = at(x + i, y + j); bx = x + i; by = y + j; }
+      if (bx === x && by === y) return [low, x, y];
+      x = bx; y = by;
+    }
+    return [at(x, y), x, y];
+  };
+  let [low, x, y] = walk(Math.round(start[0]), Math.round(start[1]));
+  if (low > 5) {
+    // Not convincing: search everywhere nearby at half size, then settle at full size.
+    let top = 99, cx = 0, cy = 0;
+    for (let j = -8; j <= 8; j++) for (let i = -8; i <= 8; i++) { const m = miss(a.half, b.half, W / 2, H / 2, i, j) + 0.02 * (Math.abs(i) + Math.abs(j)); if (m < top) { top = m; cx = i; cy = j; } }
+    const again = walk(cx * 2, cy * 2);
+    if (again[0] < low) [low, x, y] = again;
+    if (low > 16) return null;
+  }
+  // A little finer than one dot, from how quickly it gets worse on either side.
+  const fine = (l, m, r) => { const k = Math.max(l, r) - m; return k > 0.01 ? Math.max(-0.5, Math.min(0.5, (l - r) / (2 * k))) : 0; };
+  return [x + fine(at(x - 1, y), low, at(x + 1, y)), y + fine(at(x, y - 1), low, at(x, y + 1))];
+}
+
+/* ---------- what kind of place this is ---------- */
+
+let place = '', placeAt = 0, fit = null;
+async function whereAmI(source, area = WHOLE) { const bitmap = await createImageBitmap(source); return ask('where', { bitmap, area }, [bitmap]); }
+// share: how much this look counts against the ones before. A place is only named when it clearly beats the others.
+function takePlace(now, share) {
+  if (!now) return;
+  if (!fit || share === 1) fit = now; else for (const k in now) fit[k] = fit[k] * (1 - share) + now[k] * share;
+  const [[first, a], [, b]] = Object.entries(fit).sort((p, q) => q[1] - p[1]);
+  const sure = first && a > 0.075 && a - b > 0.015, stays = place && a - fit[place] < 0.012 && fit[place] > 0.065;
+  if (sure || !stays) place = sure ? first : '';
+  showPlace();
+}
+function showPlace() {
+  const p = $('place');
+  p.classList.toggle('on', !!place && !hunt);
+  if (place) p.textContent = place;
+}
+
+/* ---------- finding one thing the person asks for ---------- */
+
+// hunt: { name, thing, who, classes, exact, brand, row, box, seenAt, found }
+let hunt = null, seekStep = 0;
+const wants = (() => {
+  const all = [];
+  THING_NAMES.forEach((name, i) => { if (i > PERSON) all.push({ name, classes: new Set([i]), row: i }); });
+  const parents = new Map();
+  for (const k in FINER) for (const i of FINER[k]) parents.set(i, [...(parents.get(i) || []), +k]);
+  FINE_NAMES.forEach((name, i) => { if (!all.some(a => a.name.toLowerCase() === name.toLowerCase())) all.push({ name, classes: new Set(), parents: new Set(parents.get(i)), exact: name, row: THING_NAMES.length + i }); });
+  // Exact types come after the brands' logos and products in the engine's list.
+  let row = THING_NAMES.length + FINE_NAMES.length + 2 * BRANDS.length;
+  const have = new Set(all.map(a => a.name.toLowerCase()));
+  for (const { of, names, makes } of TYPES) for (const name of names || makes.flatMap(m => m[1])) { if (!have.has(name.toLowerCase())) { have.add(name.toLowerCase()); all.push({ name, classes: new Set(), parents: new Set(of), exact: name, row }); } row++; }
+  BRANDS.forEach(name => all.push({ name: have.has(name.toLowerCase()) ? name + ' (brand)' : name, classes: new Set(), brand: name }));
+  return all;
+})();
+const mine = () => [...things.map(t => ({ name: t.name, thing: t.id, classes: new Set(), own: true })), ...people.map(p => ({ name: p.name, who: p.id, classes: new Set(), own: true }))];
+function matches(text) {
+  const q = text.trim().toLowerCase().replace(/^(my|the|a|an)\s+/, '').replace(/(?<=\w{3})s$/, '');
+  if (!q) return [...mine(), ...['Key', 'Phone', 'Glasses', 'Wallet', 'Remote', 'Headphones'].map(n => wants.find(w => w.name === n)).filter(Boolean)].slice(0, 10);
+  const rank = n => { n = n.toLowerCase(); return n === q || n === q + 's' ? 0 : n.startsWith(q) ? 1 : n.includes(' ' + q) ? 2 : n.includes(q) ? 3 : 9; };
+  return [...mine(), ...wants].map(w => [w, rank(w.name) - (w.own ? 0.5 : 0)]).filter(m => m[1] < 9).sort((a, b) => a[1] - b[1] || a[0].name.length - b[0].name.length).slice(0, 10).map(m => m[0]);
+}
+function startHunt(w) {
+  $('findBox').close();
+  hunt = { ...w, box: null, seenAt: 0, found: false }; seekStep = 0;
+  $('stage').classList.add('hunting'); $('huntName').textContent = w.name; $('hunt').hidden = false; showPlace();
+  aim = guess = null; listKey = ''; list();
+}
+function endHunt() { hunt = null; $('stage').classList.remove('hunting'); $('hunt').hidden = true; showPlace(); listKey = ''; list(); }
+// Is this the thing being looked for?
+function isWanted(t) {
+  if (!hunt) return false;
+  if (hunt.thing) return t.mine === hunt.thing;
+  if (hunt.who) return t.who === hunt.who;
+  if (hunt.brand) return t.brand?.name === hunt.brand;
+  if (t.kind !== 'thing') return false;
+  if (hunt.exact) return t.exact === hunt.exact;
+  return hunt.classes.has(t.name) || hunt.classes.has(t.better);
+}
+// Spots across the view that are checked in turn, for things the finder itself has no word for.
+function toSeek([x, y, w, h], n) {
+  if (!hunt || !smartOn || hunt.thing || hunt.who || hunt.classes.size || tracks.some(t => isWanted(t) && !t.missed)) return null;
+  const W = video.videoWidth, H = video.videoHeight, side = Math.min(w * W, h * H) * 0.55, sw = side / W, sh = side / H, cols = Math.max(2, Math.round(w / sw * 1.4)), rows = Math.max(2, Math.round(h / sh * 1.4)), all = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) all.push([x + (w - sw) * c / (cols - 1), y + (h - sh) * r / (rows - 1), sw, sh]);
+  const spots = [0, 1].map(i => all[(seekStep + i * Math.ceil(all.length / 2)) % all.length]);
+  seekStep++;
+  return { row: hunt.row, brand: hunt.brand, spots, read: !!hunt.brand && n % 3 === 0 };
+}
+let huntSpot = null;
+function sought(spot) {
+  if (!hunt) return;
+  const t = tracks.filter(t => isWanted(t) && t.hits > 1 && !t.missed).sort((a, b) => b.score - a.score)[0], now = performance.now();
+  if (t) { hunt.box = [...t.box]; hunt.seenAt = now; tracks = tracks.filter(x => x !== huntSpot); }
+  else if (spot) {
+    // Seen by the closer look only: give it a frame of its own.
+    if (huntSpot && tracks.includes(huntSpot) && iou(huntSpot.box, spot) > 0.1) huntSpot.box = spot;
+    else { huntSpot = Object.assign(newTrack('spot', { name: hunt.name, box: spot, score: 1 }, 9), {}); tracks.push(huntSpot); }
+    huntSpot.lookedAt = now; hunt.box = [...spot]; hunt.seenAt = now;
+  }
+  if (huntSpot && now - huntSpot.lookedAt > 5000) tracks = tracks.filter(x => x !== huntSpot);
+  if (hunt.box && !hunt.found && hunt.seenAt === now) { hunt.found = true; navigator.vibrate?.([40, 60, 40]); if (talk) say(`Found ${hunt.name}`); }
+  if (hunt.found && now - hunt.seenAt > 12000) { hunt.found = false; hunt.box = null; }
+}
+const wantedNow = () => hunt && (tracks.find(t => t === huntSpot) || tracks.filter(t => isWanted(t) && t.hits > 1).sort((a, b) => a.missed - b.missed || b.score - a.score)[0]);
+
+/* ---------- where the person's own things were last seen ---------- */
+
+const keepSightings = () => store.get('smartcam.remember', true);
+function ago(ms) {
+  const m = Math.round(ms / 60000), h = Math.round(m / 60), d = Math.round(h / 24);
+  return m < 2 ? 'just now' : m < 60 ? `${m} minutes ago` : h < 24 ? `${h} hour${h > 1 ? 's' : ''} ago` : `${d} day${d > 1 ? 's' : ''} ago`;
+}
+const lastSeen = id => { const s = sightings[id]; return s ? (s.place ? s.place + ', ' : '') + ago(Date.now() - s.at) : ''; };
+function noteSightings() {
+  if (!things.length || !keepSightings()) return;
+  let any = false;
+  for (const t of tracks) {
+    const old = sightings[t.mine];
+    if (!t.mine || t.missed || t.hits < 5 || (old && Date.now() - old.at < 20000)) continue;
+    // A small picture of the surroundings, with the thing ringed.
+    const src = frame(360), c = document.createElement('canvas'), p = c.getContext('2d'), [x, y, w, h] = t.box;
+    c.width = src.width; c.height = src.height; p.drawImage(src, 0, 0);
+    outline(p, [x * c.width - 3, y * c.height - 3, w * c.width + 6, h * c.height + 6], ICE, { s: 1.2 });
+    sightings[t.mine] = { at: Date.now(), place, pic: c.toDataURL('image/jpeg', 0.6) }; any = true;
+  }
+  if (any) store.set('smartcam.seen', sightings);
 }
 async function faceLoop(s) {
   let lastNamed = 0, count = 0;
@@ -364,8 +554,11 @@ async function faceLoop(s) {
       const mine = tracks.filter(x => x.kind === 'face');
       const named = mine.length !== count || mine.some(x => x.faces.length < 3) || t - lastNamed > 900;
       if (named) lastNamed = t;
-      const found = await findFaces(frame(960), named);
+      follow();
+      const from = [...drift], found = await findFaces(frame(960), named);
       if (!running(s)) return;
+      follow();
+      for (const f of found) { f.box[0] += drift[0] - from[0]; f.box[1] += drift[1] - from[1]; }
       count = found.length;
       update('face', found); list();
     } catch (e) { console.warn('Face pass failed', e); await nap(500); }
@@ -387,11 +580,11 @@ function geometry() {
   const w = src[0] * k, h = src[1] * k;
   return { vw, vh, w, h, x: (vw - w) / 2, y: top + (tall - h) / 2, flip: mirror && mode === 'live', above, below };
 }
-const place = (b, g) => [g.x + (g.flip ? 1 - b[0] - b[2] : b[0]) * g.w, g.y + b[1] * g.h, b[2] * g.w, b[3] * g.h];
+const onView = (b, g) => [g.x + (g.flip ? 1 - b[0] - b[2] : b[0]) * g.w, g.y + b[1] * g.h, b[2] * g.w, b[3] * g.h];
 
 // A phone shows only the middle of a wide camera picture; skip things that are mostly cut off.
 function onScreen(b, g) {
-  const [x, y, w, h] = place(b, g);
+  const [x, y, w, h] = onView(b, g);
   const w2 = Math.min(x + w, g.vw) - Math.max(x, 0), h2 = Math.min(y + h, g.vh) - Math.max(y, 0);
   return w2 > 0 && h2 > 0 && w2 * h2 > 0.35 * w * h;
 }
@@ -399,8 +592,9 @@ function onScreen(b, g) {
 function shown() {
   const g = geometry();
   const faces = tracks.filter(t => t.kind === 'face' && t.hits > 1);
-  return [...faces, ...tracks.filter(t => t.kind === 'thing' && t.hits > 1 && onScreen(t.box, g) && !(isPerson(t) && !t.called && faces.some(f => inside(f.box, t.box)))).sort((a, b) => b.hits > 8 && a.hits > 8 ? a.id - b.id : b.score - a.score)];
+  return [...faces, ...tracks.filter(isSpot), ...tracks.filter(t => t.kind === 'thing' && t.hits > 1 && onScreen(t.box, g) && !(isPerson(t) && !t.called && faces.some(f => inside(f.box, t.box)))).sort((a, b) => b.hits > 8 && a.hits > 8 ? a.id - b.id : b.score - a.score)];
 }
+const isSpot = t => t.kind === 'spot';
 const isPerson = t => t.name === PERSON || /^person$/i.test(t.called || '');
 const person = t => t.who && people.find(p => p.id === t.who);
 const small = s => /^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s;
@@ -417,6 +611,9 @@ const nameOf = t => {
 function moreAbout(t) {
   if (t.kind === 'face') return person(t) ? '' : 'Tap to add a name';
   const bare = w => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), says = (t.words || []).filter(w => !t.brand || bare(w) !== bare(t.brand.name));
+  // Not sure enough of the exact type to say so, but close: offer the best guess as one.
+  const perhaps = !t.exact && !t.called && !t.mine && t.looks > 1 && mode === 'live' && t.maybe[0];
+  if (perhaps && !says.length) return `Maybe ${/^[A-Z][a-z]/.test(perhaps) && !BRANDS.some(b => perhaps.startsWith(b)) ? small(perhaps) : perhaps}`;
   return says.length ? `It says “${says.join(' ').slice(0, 60)}”` : t.exact && !t.called && !t.mine && !t.byTap && t !== guess && !t.exact.toLowerCase().includes(plain(t).toLowerCase()) ? plain(t) : '';
 }
 
@@ -431,19 +628,19 @@ function outline(c, [x, y, w, h], colour, { s = 1, dashed = false, light = null 
   if (light !== null) { c.lineWidth = 4 * s; c.setLineDash([round * 0.16, round * 0.84]); c.lineDashOffset = -light * round; c.stroke(); c.lineDashOffset = 0; }
   c.setLineDash([]); c.shadowBlur = 0;
 }
-function dot(c, x, y, s = 1, quiet = false) {
-  if (quiet) { c.fillStyle = '#ffffffb3'; c.beginPath(); c.arc(x, y, 2.5 * s, 0, 7); c.fill(); return; }
-  c.fillStyle = '#03181c80'; c.beginPath(); c.arc(x, y, 7 * s, 0, 7); c.fill();
-  c.fillStyle = '#fff'; c.beginPath(); c.arc(x, y, 3.5 * s, 0, 7); c.fill();
+const LABEL_H = 28, DOT_IN = 13;      // DOT_IN: how far the dot sits inside the end of its label
+function dot(c, x, y, s = 1) {
+  c.fillStyle = '#03181c80'; c.beginPath(); c.arc(x, y, 5 * s, 0, 7); c.fill();
+  c.fillStyle = '#fff'; c.beginPath(); c.arc(x, y, 2.5 * s, 0, 7); c.fill();
 }
-const LABEL_H = 28;
 const middle = ([x, y, w, h], g) => [Math.min(Math.max(x + w / 2, 10), g.vw - 10), Math.min(Math.max(y + h / 2, (g.above || 0) + 10), g.vh - (g.below || 0) - 10)];
-// A name sits beside its dot: right, left, below or above, whichever is free. Framed things have it on top.
+// A marker is one piece: a dot on the thing with its name running right or left of it. If there is no room, only the dot stays.
+// Framed things have their name on top. Gives [x, y, flipped].
 function labelSpot(box, lw, g, taken, framed, t = {}) {
   const [x, y, w, h] = box, [cx, cy] = middle(box, g), lo = (g.above || 0) + 4, hi = g.vh - (g.below || 0) - LABEL_H - 4;
   const tries = framed ? [[x, y - LABEL_H - 8], [x, y + h + 8], [x + 10, y + 10], [x + 10, y + h - LABEL_H - 10]]
-    : [[cx + 12, cy - LABEL_H / 2], [cx - 12 - lw, cy - LABEL_H / 2], [cx - lw / 2, cy + 12], [cx - lw / 2, cy - 12 - LABEL_H], [cx + 6, cy + 16], [cx + 6, cy - 16 - LABEL_H], [cx - 6 - lw, cy + 16], [cx - 6 - lw, cy - 16 - LABEL_H]];
-  const fits = ([X, Y]) => X >= 4 && X + lw <= g.vw - 4 && Y >= lo && Y <= hi && !taken.some(r => X < r[0] + r[2] + 4 && X + lw + 4 > r[0] && Y < r[1] + r[3] + 2 && Y + LABEL_H + 2 > r[1]);
+    : [0, -0.24, 0.24].flatMap(k => [[cx - DOT_IN, cy + k * h - LABEL_H / 2, false], [cx + DOT_IN - lw, cy + k * h - LABEL_H / 2, true]]);
+  const fits = ([X, Y]) => X >= 4 && X + lw <= g.vw - 4 && Y >= lo && Y <= hi && !taken.some(r => X < r[0] + r[2] + 6 && X + lw + 6 > r[0] && Y < r[1] + r[3] + 6 && Y + LABEL_H + 6 > r[1]);
   // Stay on the side it was on, so names do not jump about.
   const side = tries[t.side] && fits(tries[t.side]) ? t.side : tries.findIndex(fits);
   t.side = side;
@@ -451,8 +648,6 @@ function labelSpot(box, lw, g, taken, framed, t = {}) {
   if (at) taken.push([at[0], at[1], lw, LABEL_H]);
   return at;
 }
-// Keep names off other things' dots.
-const dots = (items, framed, g, where) => items.filter(t => !framed(t)).map(t => middle(place(where(t), g), g)).map(([x, y]) => [x - 5, y - 5, 10, 10]);
 
 const tags = new Map();
 function tagFor(t) {
@@ -460,12 +655,12 @@ function tagFor(t) {
   if (!el) {
     el = document.createElement('button');
     el.type = 'button';
-    if (t.kind === 'face') { el.className = 'face'; el.onclick = () => openName(t); } else el.onclick = () => inspect(t);
+    if (t.kind === 'face') { el.className = 'face'; el.onclick = () => openName(t); } else el.onclick = () => isSpot(t) ? shoot() : inspect(t);
     $('labels').append(el); tags.set(t.id, el);
   }
   const name = t.kind === 'face' && !person(t) ? 'Tap to name' : nameOf(t);
   el.classList.toggle('mine', !!t.mine);
-  if (el.textContent !== name) { el.textContent = name; el.w = el.offsetWidth; }
+  if (el.textContent !== name) { el.textContent = name; el.w = el.offsetWidth; el.classList.add('in'); }
   return el;
 }
 // The thing being aimed at: nearest the middle, small things in front of big ones. It only changes when another is clearly nearer.
@@ -473,12 +668,14 @@ let aimedAt = 0, wanted = null, wantedAt = 0, ring = null;
 function takeAim(items, g) {
   const cx = g.vw / 2, cy = (g.above + g.vh - g.below) / 2, reach = Math.min(g.vw, g.vh - g.above - g.below) / 2;
   const cost = t => {
-    const [x, y, w, h] = place(t.at, g), off = Math.hypot(x + w / 2 - cx, y + h / 2 - cy) / reach, over = cx > x && cx < x + w && cy > y && cy < y + h;
+    const [x, y, w, h] = onView(t.at, g), off = Math.hypot(x + w / 2 - cx, y + h / 2 - cy) / reach, over = cx > x && cx < x + w && cy > y && cy < y + h;
     return off * (over ? 0.5 : 1) + (over ? 0 : 0.35) + 0.5 * Math.sqrt(Math.min(1, w * h / (g.vw * g.vh)));
   };
   let best = null, low = 1.25;
   for (const t of items) { const c = cost(t); if (c < low) { low = c; best = t; } }
-  const now = performance.now(), held = aim && items.includes(aim);
+  const asked = wantedNow();
+  if (hunt) best = asked || null;
+  const now = performance.now(), held = aim && items.includes(aim) && !hunt;
   if (best === aim) { wanted = null; return; }
   if (held && best && cost(aim) - low < 0.08) { wanted = null; return; }
   if (held && wanted !== best) { wanted = best; wantedAt = now; return; }
@@ -486,43 +683,65 @@ function takeAim(items, g) {
   aim = best; aimedAt = now; wanted = null; listKey = ''; list();
 }
 const framed = t => t.kind === 'face' || t === chosen;
+// Still being worked out: its exact name or brand may yet change.
+const unsettled = t => t.kind === 'thing' && t !== guess && (!smartOn || t.pending || (mode === 'live' && t.name !== PERSON && t.looks < 3));
+let lightOn = 0;
 function draw(now) {
   requestAnimationFrame(draw);
   if (mode === 'start') { for (const el of tags.values()) el.remove(); tags.clear(); return; }
+  if (mode === 'live') follow();
   const g = geometry(), r = Math.min(2, devicePixelRatio || 1);
   if (overlay.width !== Math.round(g.vw * r) || overlay.height !== Math.round(g.vh * r)) { overlay.width = Math.round(g.vw * r); overlay.height = Math.round(g.vh * r); }
   pen.setTransform(r, 0, 0, r, 0, 0); pen.clearRect(0, 0, g.vw, g.vh);
   const items = shown(), alive = new Set();
-  for (const t of items) for (let i = 0; i < 4; i++) t.at[i] += (t.box[i] - t.at[i]) * (mode === 'still' ? 1 : 0.3);
+  for (const t of items) for (let i = 0; i < 4; i++) t.at[i] += (t.box[i] - t.at[i]) * (mode === 'still' ? 1 : 0.22);
   if (mode === 'live') takeAim(items, g);
-  const lit = mode === 'live' ? aim || guess : chosen, seen = items.filter(t => t !== lit || mode === 'still'), taken = dots(seen, framed, g, t => t.at);
+  const lit = mode === 'live' ? aim || guess : chosen, seen = items.filter(t => t !== lit || mode === 'still'), taken = [];
   if (lit && (lit === guess || items.includes(lit))) {
     // One frame that glides from thing to thing.
-    const to = place(lit.at, g), pad = 6;
+    const to = onView(lit.at, g), pad = 6;
     to[0] -= pad; to[1] -= pad; to[2] += pad * 2; to[3] += pad * 2;
     ring = ring ? ring.map((v, i) => v + (to[i] - v) * (calm ? 1 : 0.22)) : to;
-    outline(pen, ring, lit.kind === 'face' ? FACE : ICE, { light: calm ? null : (now / 2600) % 1, dashed: lit.kind === 'face' && !lit.who });
+    // The light runs while it is still working things out, then the frame settles.
+    outline(pen, ring, lit.kind === 'face' ? FACE : ICE, { light: !calm && unsettled(lit) ? (now / 1800) % 1 : null, dashed: lit.kind === 'face' && !lit.who });
   } else ring = null;
+  if (mode === 'live' && slipped()) pointTo(onView(hunt.box, g), g);
   for (const t of seen.sort((a, b) => framed(b) - framed(a))) {
-    const p = place(t.at, g), el = tagFor(t), dim = chosen ? t !== chosen : !!spot && spot !== nameOf(t);
+    const p = onView(t.at, g), el = tagFor(t), dim = chosen ? t !== chosen : !!spot && spot !== nameOf(t);
     alive.add(t.id); el.classList.toggle('dim', dim);
     pen.globalAlpha = dim ? 0.25 : 1;
     const at = labelSpot(p, el.w, g, taken, framed(t), t);
-    if (t.kind === 'face') { if (t !== lit) outline(pen, p, FACE, { dashed: !t.who }); } else if (t !== lit) dot(pen, ...middle(p, g), 1, !at);
+    if (t.kind === 'face') { if (t !== lit) outline(pen, p, FACE, { dashed: !t.who }); } else if (t !== lit && !at) dot(pen, ...middle(p, g));
     pen.globalAlpha = 1;
     el.style.visibility = at ? '' : 'hidden';
+    el.classList.toggle('left', !!at?.[2]); el.classList.toggle('bare', framed(t));
     if (at) el.style.transform = `translate(${at[0].toFixed(1)}px,${at[1].toFixed(1)}px)`;
   }
   for (const [id, el] of tags) if (!alive.has(id)) { el.remove(); tags.delete(id); }
 }
+// The thing asked for has slipped out of view: an arrow at the edge shows which way to turn back.
+function slipped() {
+  if (!hunt?.box) return false;
+  const g = geometry(), [x, y, w, h] = onView(hunt.box, g), w2 = Math.min(x + w, g.vw) - Math.max(x, 0), h2 = Math.min(y + h, g.vh - g.below / 2) - Math.max(y, 0);
+  return !(w2 > 0 && h2 > 0 && w2 * h2 > 0.3 * w * h);
+}
+function pointTo([x, y, w, h], g) {
+  const cx = g.vw / 2, cy = (g.above + g.vh - g.below) / 2, dx = x + w / 2 - cx, dy = y + h / 2 - cy, mx = g.vw / 2 - 34, my = (g.vh - g.below - g.above) / 2 - 34;
+  const k = Math.min(mx / Math.abs(dx || 1), my / Math.abs(dy || 1));
+  pen.save(); pen.translate(cx + dx * k, cy + dy * k); pen.rotate(Math.atan2(dy, dx));
+  pen.fillStyle = ICE; pen.beginPath(); pen.arc(0, 0, 22, 0, 7); pen.fill();
+  pen.strokeStyle = '#062a30'; pen.lineWidth = 3; pen.lineCap = pen.lineJoin = 'round'; pen.beginPath(); pen.moveTo(-8, 0); pen.lineTo(9, 0); pen.moveTo(2, -7); pen.lineTo(9, 0); pen.lineTo(2, 7); pen.stroke(); pen.restore();
+}
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 
 let listKey = '';
+const huntHint = () => !smartOn && !hunt.classes.size ? 'Still loading, one moment' : hunt.thing && sightings[hunt.thing] ? `Last seen: ${lastSeen(hunt.thing)}` : 'Move the phone slowly around the room';
 // The big line at the bottom: the name of whatever the camera is pointed at.
 function hero() {
   const waitingNow = $('stage').classList.contains('waiting'), t = aim || guess;
   const [name, about] = waitingNow ? [`${Math.min(99, Math.floor(gotBytes / totalBytes * 100))}%`, 'Getting ready, first time only']
-    : t ? [t.kind === 'face' && !person(t) ? 'Someone new' : nameOf(t), moreAbout(t)] : [ready ? 'Point at something' : '', ''];
+    : hunt && (slipped() || !t) ? hunt.found && hunt.box ? [hunt.name, slipped() ? 'Turn back towards the arrow' : 'It was just here'] : [`Looking for ${hunt.thing || hunt.who || hunt.brand ? hunt.name : small(hunt.name)}`, huntHint()]
+    : t ? [t.kind === 'face' && !person(t) ? 'Someone new' : isSpot(t) ? hunt?.name || '' : nameOf(t), hunt ? 'Found it' : moreAbout(t)] : [ready ? 'Point at something' : '', ''];
   const box = $('hero');
   box.classList.toggle('face', t?.kind === 'face'); box.disabled = !t || waitingNow;
   if ($('heroName').textContent !== name) { $('heroName').textContent = name; if (!waitingNow && !calm) $('heroName').animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' }); }
@@ -592,7 +811,7 @@ function offerName() {
 
 /* ---------- camera, photo, freeze ---------- */
 
-function clearView() { tracks = []; sceneText = ''; listKey = ''; list(); }
+function clearView() { tracks = []; held = null; huntSpot = null; if (mode !== 'live' || !hunt) place = ''; fit = null; placeAt = 0; showPlace(); sceneText = ''; listKey = ''; list(); }
 let awake = null;       // keeps the screen on while the camera is
 async function stayAwake() { if (mode === 'live' && !document.hidden) try { awake = await navigator.wakeLock?.request('screen'); } catch {} }
 document.addEventListener('visibilitychange', stayAwake);
@@ -632,7 +851,7 @@ async function goLive() {
   thingLoop(s); faceLoop(s);
   stayAwake();
 }
-function close() { session++; stopCamera(); putAway(); clearView(); said.clear(); setMode('start'); }
+function close() { session++; if (hunt) endHunt(); stopCamera(); putAway(); clearView(); said.clear(); setMode('start'); }
 
 function toStill(source, sw, sh, [ax, ay, aw, ah] = WHOLE) {
   const w = sw * aw, h = sh * ah, k = Math.min(1, 1920 / Math.max(w, h));
@@ -685,8 +904,10 @@ async function studyStill(s) {
   if (!tracks.length) {
     const box = [0.05, 0.05, 0.9, 0.9], [v] = await lookAt(still, [{ id: 0, any: true, read: true, box }]);
     if (s !== session) return;
-    if (v && (v.sure > 0.12 || v.brand)) tracks.push(Object.assign(newTrack('thing', { name: v.sure > 0.12 ? v.exact : 'Something', box, score: 1 }, 9), { print: v.print, exact: v.sure > 0.12 ? v.exact : null, maybe: v.maybe, brand: v.brand, words: v.words, readAt: 1, looks: 1, studied: true, byTap: true }));
+    if (v && (v.clear || v.brand)) tracks.push(Object.assign(newTrack('thing', { name: v.clear ? v.exact : 'Something', box, score: 1 }, 9), { print: v.print, exact: v.clear ? v.exact : null, maybe: v.maybe, brand: v.brand, words: v.words, readAt: 1, looks: 1, studied: true, byTap: true }));
   }
+  takePlace(await whereAmI(still), 1);
+  if (s !== session) return;
   // Then brands anywhere: on the thing they are printed on, or by themselves.
   const bitmap = await createImageBitmap(still), marks = await ask('scan', { bitmap }, [bitmap]);
   if (s !== session) return;
@@ -702,6 +923,8 @@ async function shoot() {
   // Keep what was on screen, not the parts beyond its edges. Never mirrored, so print stays readable.
   const [ax, ay, aw, ah] = visible();
   toStill(video, video.videoWidth, video.videoHeight, [ax, ay, aw, ah]);
+  if (hunt) endHunt();
+  tracks = tracks.filter(t => !isSpot(t));
   for (const t of tracks) for (const b of [t.box, t.at]) { b[0] = (b[0] - ax) / aw; b[1] = (b[1] - ay) / ah; b[2] /= aw; b[3] /= ah; }
   setMode('still');
   return lookAtStill();
@@ -769,7 +992,7 @@ async function tapped(e) {
     const seen = await lookAt(still, looks);
     if (s !== session) return;
     // The tightest look that gives a clear answer wins: a wide one tends to name the wall behind.
-    const best = seen.find(v => v.sure >= 0.12) || [...seen].sort((a, b) => b.sure - a.sure)[0], sure = best.sure >= 0.12;
+    const best = seen.find(v => v.clear) || [...seen].sort((a, b) => b.sure - a.sure)[0], sure = best.clear;
     const t = newTrack('thing', { name: 'Something new', box: looks[best.id].box, score: 1 }, 9);
     Object.assign(t, { print: best.print, maybe: sure ? best.maybe : [best.exact, ...best.maybe], exact: sure ? best.exact : null, brand: seen.map(v => v.brand).find(Boolean) || null, words: seen[1].words, readAt: 1, looks: 1, unsure: !sure, byTap: true });
     tracks = tracks.filter(x => !(x.byTap && x.unsure)); tracks.push(t);
@@ -778,7 +1001,7 @@ async function tapped(e) {
 }
 for (const el of [video, still]) el.addEventListener('click', tapped);
 
-function showCard(title, about = '') { $('cardName').textContent = title; $('cardAbout').textContent = about; $('cardMaybe').replaceChildren(); $('card').hidden = false; }
+function showCard(title, about = '', pic = '') { $('cardPic').hidden = !pic; if (pic) $('cardPic').src = pic; $('cardName').textContent = title; $('cardAbout').textContent = about; $('cardMaybe').replaceChildren(); $('card').hidden = false; }
 async function inspect(t) {
   if (mode === 'live') {
     const { box } = t; await shoot();       // shoot() moves the box along with the picture
@@ -799,13 +1022,14 @@ function drawCard(t) {
   if (t.about) bits.push(t.about);
   else if (t.unsure) bits.push('Tell it once and it will know next time.');
   else {
-    if (t.brand) bits.push(t.brand.how === 'print' ? `Brand: ${t.brand.name}, read from the print.` : `Brand: ${t.brand.name}, going by the logo.`);
+    if (t.brand) bits.push(t.brand.how === 'print' ? `Brand: ${t.brand.name}, read from the print.` : t.brand.how === 'shape' ? `Make: ${t.brand.name}, going by its shape.` : `Brand: ${t.brand.name}, going by the logo.`);
     const more = moreAbout(t);
     if (more) bits.push(more.endsWith('”') ? more + '.' : `A kind of ${small(more)}.`);
     if (!smartOn) bits.push('Its exact name and brand are still loading.');
     else if (t.pending) bits.push('Looking closer…');
   }
-  showCard(t.unsure ? 'Not sure what this is' : name, bits.join(' '));
+  if (t.mine && sightings[t.mine]) bits.push('One of yours.');
+  showCard(t.unsure ? 'Not sure what this is' : name, bits.join(' '), t.thumb ??= thumbOf(t));
   if (t.about || t.mine) return;
   const others = t.maybe.filter(n => n && !name.toLowerCase().includes(n.toLowerCase())).slice(0, 3);
   $('cardMaybe').replaceChildren(...others.map(n => {
@@ -833,7 +1057,7 @@ $('cardTeach').onclick = async e => {
 
 function openNameBox(value, heading, known) {
   $('nameThumb').src = naming.thumb; $('nameTitle').textContent = heading;
-  $('nameNote').textContent = naming.prints ? 'Saved only on this device.' : 'Saved only on this device. Check with them first.';
+  $('nameNote').textContent = naming.prints ? keepSightings() ? 'Saved only on this device, with one picture of where it was last seen.' : 'Saved only on this device.' : 'Saved only on this device. Check with them first.';
   $('nameInput').value = value;
   $('known').replaceChildren(...known.map(p => new Option(p.name)));
   $('nameBox').showModal(); $('nameInput').focus(); $('nameInput').select();
@@ -865,12 +1089,18 @@ $('nameForm').onsubmit = e => {
   toast(ok ? `Got it. I'll recognise ${name} from now on.` : `I'll recognise ${name} until you close this page. This browser is not saving data.`);
 };
 function row(p, forget) {
-  const li = document.createElement('li'), img = new Image(), s = document.createElement('span'), b = document.createElement('button');
+  const li = document.createElement('li'), img = new Image(), s = document.createElement('span'), b = document.createElement('button'), seen = sightings[p.id];
   img.src = p.thumb; img.alt = ''; s.textContent = p.name; b.type = 'button'; b.textContent = 'Forget'; b.ariaLabel = `Forget ${p.name}`;
   b.onclick = () => { forget(p); recheck(); showPeople(); };
-  li.append(img, s, b); return li;
+  li.append(img, s, b);
+  if (seen) {
+    const when = document.createElement('small'), look = document.createElement('details'), top = document.createElement('summary'), pic = new Image();
+    when.textContent = `Last seen: ${lastSeen(p.id)}`; s.append(when);
+    top.textContent = 'Show where'; pic.src = seen.pic; pic.alt = `Where ${p.name} was last seen`; look.append(top, pic); li.append(look);
+  }
+  return li;
 }
-function forgetThing(p) { things = things.filter(q => q !== p); store.set('smartcam.things', things); for (const t of tracks) if (t.mine === p.id) { t.mine = null; t.votes = []; } if (chosen) drawCard(chosen); }
+function forgetThing(p) { delete sightings[p.id]; store.set('smartcam.seen', sightings); things = things.filter(q => q !== p); store.set('smartcam.things', things); for (const t of tracks) if (t.mine === p.id) { t.mine = null; t.votes = []; } if (chosen) drawCard(chosen); }
 function showPeople() {
   $('people').replaceChildren(...people.map(p => row(p, () => { people = people.filter(q => q !== p); store.set('smartcam.people', people); })), ...things.map(p => row(p, forgetThing)));
   const none = !people.length && !things.length;
@@ -952,14 +1182,13 @@ async function save() {
   const g = { vw: w / s, vh: h / s, w: w / s, h: h / s, x: 0, y: 0, flip: live && mirror }, taken = [];
   x.scale(s, s); x.font = '500 14px Sora, system-ui, sans-serif'; x.textBaseline = 'middle';
   const items = shown(), boxed = t => t.kind === 'face';
-  taken.push(...dots(items, boxed, g, t => t.box));
   for (const t of [...items].sort((a, b) => boxed(b) - boxed(a))) {
-    const p = place(t.box, g), name = nameOf(t), lw = x.measureText(name).width + 20;
-    const at = labelSpot(p, lw, g, taken, boxed(t));
-    if (boxed(t)) outline(x, p, FACE, { dashed: !t.who }); else dot(x, ...middle(p, g), 1, !at);
+    const p = onView(t.box, g), name = nameOf(t), pad = boxed(t) ? 10 : 24, lw = x.measureText(name).width + pad + 12, at = labelSpot(p, lw, g, taken, boxed(t));
+    if (boxed(t)) outline(x, p, FACE, { dashed: !t.who }); else if (!at) dot(x, ...middle(p, g));
     if (!at) continue;
     x.fillStyle = boxed(t) ? FACE : '#062a30d9'; x.beginPath(); x.roundRect(at[0], at[1], lw, LABEL_H, 14); x.fill();
-    x.fillStyle = boxed(t) ? '#2a0d05' : '#fff'; x.fillText(name, at[0] + 10, at[1] + LABEL_H / 2 + 1);
+    if (!boxed(t)) { x.fillStyle = ICE; x.beginPath(); x.arc(at[2] ? at[0] + lw - DOT_IN : at[0] + DOT_IN, at[1] + LABEL_H / 2, 3.5, 0, 7); x.fill(); }
+    x.fillStyle = boxed(t) ? '#2a0d05' : '#fff'; x.fillText(name, at[0] + (at[2] ? 12 : pad), at[1] + LABEL_H / 2 + 1);
   }
   const data = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92)), filename = 'smart-camera.jpg';
   if (saver) { try { await saver.save({ filename, data }); } catch { toast('The picture was not saved.'); } return; }
@@ -975,8 +1204,23 @@ $('file').onchange = e => { openPhoto(e.target.files[0]); e.target.value = ''; }
 $('btnShutter').onclick = shoot;
 $('hero').onclick = async () => {
   const t = aim || guess;
+  if (t && isSpot(t)) return shoot();
   if (t && t === guess) { const r = $('stage').getBoundingClientRect(); return tapped({ clientX: r.left + r.width / 2, clientY: r.top + (above + r.height - below) / 2 }); }
   if (t?.kind === 'face') openName(t); else if (t && isPerson(t)) shoot(); else if (t) inspect(t); };
+$('btnFind').onclick = () => { $('findInput').value = ''; showWants(); $('findBox').showModal(); };
+function showWants() {
+  const q = $('findInput').value, found = matches(q);
+  $('findList').replaceChildren(...found.map(w => {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.type = 'button'; b.textContent = w.name; b.className = w.own ? 'own' : ''; b.onclick = () => startHunt(w); li.append(b); return li;
+  }));
+  $('findNote').textContent = found.length ? '' : `I have no picture in mind for “${q.trim()}”. Try a simpler word, or teach it: tap the thing, then Teach its name.`;
+}
+$('findInput').oninput = showWants;
+$('findForm').onsubmit = e => { e.preventDefault(); const w = matches($('findInput').value)[0]; if (w && $('findInput').value.trim()) startHunt(w); };
+$('huntStop').onclick = endHunt;
+$('remember').checked = keepSightings();
+$('remember').onchange = e => { store.set('smartcam.remember', e.target.checked); if (!e.target.checked) { sightings = {}; store.set('smartcam.seen', sightings); } };
 $('btnBack').onclick = back;
 $('btnSettings').onclick = () => $('settingsBox').showModal();
 $('btnExit').onclick = () => { $('settingsBox').close(); close(); };
@@ -1016,8 +1260,13 @@ if (hosted) {
   // That needs one quick reload on the very first visit, before the camera is started.
   const fresh = () => { if (mode === 'start' && !self.crossOriginIsolated && !sessionStorage.getItem('smartcam.fresh')) { sessionStorage.setItem('smartcam.fresh', 1); location.reload(); } };
   if (navigator.serviceWorker) {
-    if (navigator.serviceWorker.controller) fresh(); else navigator.serviceWorker.addEventListener('controllerchange', fresh, { once: true });
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // Later on, a change of service worker means a new version has arrived.
+    const had = !!navigator.serviceWorker.controller, began = Date.now();
+    if (had) fresh();
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!had) fresh(); else if (mode === 'start' || Date.now() - began < 6000) location.reload(); else toast('A new version is ready. Close the app and open it again.', 9000);
+    }, { once: true });
+    navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => {}); })).catch(() => {});
   }
   addEventListener('beforeinstallprompt', e => { e.preventDefault(); offerInstall(() => e.prompt()); });
   addEventListener('appinstalled', () => { $('btnInstall').hidden = true; });

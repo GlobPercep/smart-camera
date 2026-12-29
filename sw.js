@@ -1,9 +1,10 @@
-// Keeps the app usable offline. Raise VERSION when anything in lib/ or models/ changes.
+// Keeps the app usable offline. Raise VERSION when a file in lib/ or models/ changes; new files need nothing.
 const VERSION = 'smart-camera-4';
+const RELEASE = 5;       // raise with every change to the app, so that installed copies notice it
 
-const SHELL = ['./', 'style.css', 'app.js', 'names.js', 'brands.js', 'things-worker.js', 'app.webmanifest', 'lib/sora.woff2', 'icons/icon-192.png'];
+const SHELL = ['./', 'style.css', 'app.js', 'names.js', 'brands.js', 'places.js', 'types.js', 'things-worker.js', 'app.webmanifest', 'lib/sora.woff2', 'icons/icon-192.png'];
 
-self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
+self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith('smart-camera-') && k !== VERSION) await caches.delete(k);
   await self.clients.claim();
@@ -29,7 +30,7 @@ self.addEventListener('fetch', e => {
     const kept = await cache.match(e.request, { ignoreSearch: true });
     if (heavy && kept) return locked(kept, url);                       // models and libraries: saved copy first
     try {
-      const res = await fetch(e.request);                 // app files: newest first
+      const res = await fetch(e.request, heavy ? {} : { cache: 'no-cache' });     // app files: always the newest
       if (res.ok && res.status === 200) e.waitUntil(cache.put(e.request, res.clone()).catch(() => {}));
       return locked(res, url);
     } catch (err) { if (kept) return locked(kept, url); throw err; }

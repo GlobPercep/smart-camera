@@ -2,9 +2,12 @@
 //  find  names and places objects (D-FINE, 365 everyday things), with zoomed-in second looks for small ones
 //  look  studies one object: its exact name and brand logo (SigLIP 2), the words printed on it (PP-OCRv5),
 //        and a fingerprint to know it by
+//  where says what kind of place this is; seek hunts for one thing the person asked for
 // The finder loads first so the camera is usable quickly; the rest follows in the background.
 import { FINE_NAMES, FINER, THING_NAMES, NO_BRAND, TITLED, PERSON } from './names.js';
 import { BRANDS, brandIn, wordsOn } from './brands.js';
+import { PLACES } from './places.js';
+import { TYPES } from './types.js';
 
 // Locked down before any engine loads: this code can read the app's own files and nothing else,
 // so pictures have no way out of the device from here.
@@ -34,10 +37,12 @@ const SUMS = {
   'lib/ort-gpu.wasm': [0, 'ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec'],
   'lib/ort-cpu.wasm': [0, '4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d'],
   'models/words.bin': [0, '0563183fda741b6c8c2f55b4da5334c8abfb547154587d23f3b3d19e7ee1b412'],
+  'models/types.bin': [0, '86dba0397e199fb404e0774ca75ba4b6bfaa6afbb1e9fdfd8014fb05efa996b4'],
+  'models/places.bin': [0, '700d220b0104d91adcddc1017c1ce7d10dfcb3c9d761885f3bdc35d88504155b'],
 };
 const CLASSES = 366, SIZE = 768;
 let cores = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
-let ort, detector, looker, finder, reader, words, letters, onGpu = false;
+let ort, detector, looker, finder, reader, words, places, letters, onGpu = false;
 
 async function load(path, onBytes = () => {}) {
   const [parts, right] = SUMS[path], chunks = [];
@@ -107,29 +112,35 @@ async function init({ noGpu, oneCore }) {
 let extras = null;
 async function fetchMore() {
   const tell = n => postMessage({ type: 'more', n });
-  const [look, list, find, read, chars] = await Promise.all([
-    load('models/look', tell), load('models/words.bin', tell), load('models/text-find', tell), load('models/text-read', tell), fetch(at('models/letters.json')).then(r => r.json()),
+  const [look, list, kinds, spots, find, read, chars] = await Promise.all([
+    load('models/look', tell), load('models/words.bin', tell), load('models/types.bin', tell), load('models/places.bin', tell), load('models/text-find', tell), load('models/text-read', tell), fetch(at('models/letters.json')).then(r => r.json()),
   ]);
-  extras = { look, list, find, read, chars };
+  extras = { look, list, kinds, spots, find, read, chars };
 }
 // The fingerprint of the lamp in the drawing must come out as the known one.
 async function looksRight() {
   const known = unit(Float32Array.from(new Int8Array(await (await fetch(at('models/check.bin'))).arrayBuffer()))), got = await fingerprint(await checkPicture(), CHECKS[0][2]);
   return got.reduce((a, v, i) => a + v * known[i], 0) > 0.93;
 }
+// Each name is stored as 768 small numbers; bring them all to length 1.
+function rows(bytes) {
+  const raw = new Int8Array(bytes.buffer), out = new Float32Array(raw.length);
+  for (let i = 0; i < raw.length; i += SIZE) {
+    let sum = 0;
+    for (let j = i; j < i + SIZE; j++) sum += raw[j] * raw[j];
+    const k = 1 / (Math.sqrt(sum) || 1);
+    for (let j = i; j < i + SIZE; j++) out[j] = raw[j] * k;
+  }
+  return out;
+}
 async function openMore() {
-  const { look, list, find, read, chars } = extras;
+  const { look, list, kinds, spots, find, read, chars } = extras;
   extras = null;
   letters = chars;
-  // Each name is stored as 768 small numbers; bring them all to length 1.
-  const raw = new Int8Array(list.buffer), n = raw.length / SIZE;
-  words = new Float32Array(raw.length);
-  for (let i = 0; i < n; i++) {
-    let sum = 0;
-    for (let j = i * SIZE; j < (i + 1) * SIZE; j++) sum += raw[j] * raw[j];
-    const k = 1 / (Math.sqrt(sum) || 1);
-    for (let j = i * SIZE; j < (i + 1) * SIZE; j++) words[j] = raw[j] * k;
-  }
+  // One long list: everyday names, finer names, brand logos, brand products, exact types.
+  const first = rows(list), last = rows(kinds);
+  words = new Float32Array(first.length + last.length); words.set(first); words.set(last, first.length);
+  places = rows(spots);
   if (onGpu) {
     // The same kind of check as the finder gets; if it fails, this one model runs on the processor.
     let right = false;
@@ -184,17 +195,48 @@ function square(source, [x, y, w, h], k = 1.12) {
   const cx = Math.min(Math.max((x + w / 2) * W, side / 2), W - side / 2), cy = Math.min(Math.max((y + h / 2) * H, side / 2), H - side / 2);
   return [(cx - side / 2) / W, (cy - side / 2) / H, side / W, side / H];
 }
-async function fingerprint(source, box, k) {
-  put(source, square(source, box, k), 256);
+const fingerprint = (source, box, k) => printOf(source, square(source, box, k));
+async function printOf(source, part) {
+  put(source, part, 256);
   const res = await looker.run({ [looker.inputNames[0]]: numbers(256, 256, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]) }, ['pooler_output']);
   return unit(Float32Array.from(res.pooler_output.data));
 }
 function unit(v) { let s = 0; for (const x of v) s += x * x; s = 1 / (Math.sqrt(s) || 1); return v.map(x => x * s); }
-function like(print, row) { let s = 0; for (let i = 0, j = row * SIZE; i < SIZE; i++, j++) s += print[i] * words[j]; return s; }
+function like(print, row, list = words) { let s = 0; for (let i = 0, j = row * SIZE; i < SIZE; i++, j++) s += print[i] * list[j]; return s; }
 const nearest = (print, from, to) => Array.from({ length: to - from }, (_, i) => [from + i, like(print, from + i)]).sort((a, b) => b[1] - a[1]);
 
 const BOOK = 19, BOX = 21;
-const FINE = THING_NAMES.length, LOGO = FINE + FINE_NAMES.length, PRODUCT = LOGO + BRANDS.length;
+const FINE = THING_NAMES.length, LOGO = FINE + FINE_NAMES.length, PRODUCT = LOGO + BRANDS.length, TYPE = PRODUCT + BRANDS.length;
+// Every exact type: its row in the list, and its make if it is a car.
+const typeOf = [], typesFor = new Map();
+for (const { of, names, makes, strict } of TYPES) {
+  const from = typeOf.length;
+  if (makes) for (const [make, models] of makes) for (const name of models) typeOf.push({ name, make }); else for (const name of names) typeOf.push({ name, strict });
+  const rows = typeOf.slice(from).map((_, i) => TYPE + from + i);
+  for (const k of of) typesFor.set(k, [...(typesFor.get(k) || []), ...rows]);
+  for (const r of rows) typeOf[r - TYPE].rows = rows;
+}
+const nameAt = i => i < FINE ? THING_NAMES[i] : i < LOGO ? FINE_NAMES[i - FINE] : typeOf[i - TYPE].name;
+// Which of these names it is, and how sure that is from 0 to 1, given that it is one of them. The same name listed twice counts once.
+function which(print, list) {
+  const fits = list.map(i => [i, like(print, i)]).sort((a, b) => b[1] - a[1]), best = fits[0][1], byName = new Map(), byMake = new Map();
+  let all = 0;
+  for (const [i, s] of fits) {
+    const name = nameAt(i), key = name.toLowerCase().replace(/ (cat|dog)$/, ''), make = i >= TYPE && typeOf[i - TYPE].make;
+    if (byName.has(key)) continue;
+    const w = Math.exp(100 * (s - best));
+    byName.set(key, { name, like: s, share: w, strict: i >= TYPE && typeOf[i - TYPE].strict });
+    if (make) byMake.set(make, (byMake.get(make) || 0) + w);
+    all += w;
+  }
+  const names = [...byName.values()];
+  for (const e of names) e.share /= all;
+  const [make, w] = [...byMake].sort((a, b) => b[1] - a[1])[0] || [];
+  return { names, make, makeShare: (w || 0) / all };
+}
+// Look-alikes on a shelf need a clearer winner.
+const enough = q => q.share > (q.strict ? 0.5 : SURE_TYPE);
+const SURE_TYPE = 0.36, SURE_MAKE = 0.7;
 function logoOn(print) {
   let best = -1, top = -9, next = -9;
   for (let i = 0; i < BRANDS.length; i++) {
@@ -205,9 +247,19 @@ function logoOn(print) {
 }
 function nameIt(print, { name, near, any }) {
   if (any) {
-    const all = nearest(print, 2, LOGO), text = i => i < FINE ? THING_NAMES[i] : FINE_NAMES[i - FINE], list = [];
-    for (const [i, s] of all.slice(0, 12)) if (!list.some(q => q[0].toLowerCase() === text(i).toLowerCase())) list.push([text(i), s]);
-    return { name, exact: list[0][0], sure: list[0][1], maybe: list.slice(1, 4).map(q => q[0]) };
+    const all = nearest(print, 2, LOGO), list = [];
+    let kind = null;
+    for (let i = 0; i < typeOf.length; i++) { const s = like(print, TYPE + i); if (!kind || s > kind[1]) kind = [TYPE + i, s]; }
+    // An exact type wins when it fits as well as any plain name and stands out within its own family.
+    if (kind[1] > Math.max(0.1, all[0][1] - 0.01)) {
+      const { names, make, makeShare } = which(print, typeOf[kind[0] - TYPE].rows), [first, ...rest] = names, maybe = rest.filter(q => q.share > 0.06).slice(0, 3).map(q => q.name);
+      if (enough(first)) return { name, exact: first.name, sure: first.like, clear: true, maybe, make: make && makeShare > SURE_MAKE ? make : null };
+      if (make && makeShare > SURE_MAKE) return { name, exact: make + ' car', sure: first.like, clear: true, maybe: [first.name, ...maybe].slice(0, 3), make };
+      list.push(...names.slice(0, 2).map(q => [q.name, q.like]));
+    }
+    const more = [];
+    for (const [i, s] of all.slice(0, 12)) if (!more.some(q => q[0].toLowerCase() === nameAt(i).toLowerCase())) more.push([nameAt(i), s]);
+    return { name, exact: more[0][0], sure: more[0][1], clear: more[0][1] > 0.12, maybe: [...new Set([...list, ...more.slice(1)].map(q => q[0]))].filter(n => n !== more[0][0]).slice(0, 3) };
   }
   let best = name, top = -99;
   // A flat printed package looks like a book from the front, so let the closer look decide between the two.
@@ -217,6 +269,13 @@ function nameIt(print, { name, near, any }) {
     // How well the thing fits this name or any of its finer ones.
     const s = l + 50 * Math.max(like(print, k), ...(FINER[k] || []).map(i => like(print, FINE + i)));
     if (s > top) { top = s; best = k; }
+  }
+  const types = typesFor.get(best);
+  if (types) {
+    // Varieties, species, models and products, together with the finer names for this kind of thing.
+    const own = like(print, best), { names, make, makeShare } = which(print, [...types, ...(FINER[best] || []).map(i => FINE + i)]), [first, ...rest] = names, clear = first.like > 0.1 && enough(first) && first.like - own > (first.strict && !first.name.toLowerCase().includes(THING_NAMES[best].toLowerCase()) ? 0.03 : 0.01);
+    const maybe = names.filter(q => q.share > 0.05 && q.like > 0.08).slice(clear ? 1 : 0, 4).map(q => q.name);
+    return { name: best, exact: clear ? first.name : null, sure: own, maybe, make: make && makeShare > SURE_MAKE && first.like > 0.1 ? make : null };
   }
   const own = like(print, best), kinds = (FINER[best] || []).map(i => [i, like(print, FINE + i)]).sort((a, b) => b[1] - a[1]);
   const [first, second] = kinds, sure = first && first[1] > 0.105 && first[1] - own > 0.008 && (!second || first[1] - second[1] > 0.006);
@@ -240,6 +299,7 @@ async function examine(source, looks, careful) {
         const said = brandIn(lines);
         if (said && (said.sure > 0.7 || said.brand === logo.brand)) out.brand = { name: said.brand, how: 'print' };
       }
+      if (!out.brand && out.make) out.brand = { name: out.make, how: 'shape' };
       if (!out.brand && !TITLED.has(out.name) && logo.score > 0.2 && logo.gap > 0.02) out.brand = { name: logo.brand, how: 'logo' };
       // A small logo is lost in the whole picture of a thing, so look at the marked spots on their own.
       if (!out.brand && careful) for (const { spot } of lines.slice(0, 2)) {
@@ -250,6 +310,32 @@ async function examine(source, looks, careful) {
     seen.push(out);
   }
   return seen;
+}
+
+// How well this view fits each kind of place: { Kitchen: 0.09, ... }. '' stands for a view that shows no place.
+async function where(source, area) {
+  if (!looker) return null;
+  const print = await printOf(source, area), fit = {};
+  PLACES.forEach((name, i) => { fit[name] = Math.max(fit[name] ?? -1, like(print, i, places)); });
+  return fit;
+}
+// Looks for one asked-for thing in a few spots of the view, for things the finder has no word for.
+async function seek(source, { row, brand }, spots, area, read) {
+  if (!looker) return null;
+  if (brand && read) {
+    const lines = await readText(source, area, 640, 10), l = lines.find(l => { const said = brandIn([l]); return said?.brand === brand && said.sure > 0.7; });
+    if (l) return l.box;
+  }
+  let best = null, top = 0;
+  for (const spot of spots) {
+    const print = await fingerprint(source, spot, 1);
+    if (brand) { const logo = logoOn(print); if (logo.brand === brand && logo.score > 0.2 && logo.gap > 0.02 && logo.score > top) { top = logo.score; best = spot; } continue; }
+    // It must fit the asked-for name well, and better than nearly all of the other 2,600.
+    const s = like(print, row);
+    let better = 0;
+    if (s > 0.11 && s > top) { for (let i = 2; i < LOGO && better < 3; i++) if (like(print, i) > s) better++; if (better < 3) { top = s; best = spot; } }
+  }
+  return best;
 }
 
 /* ---------- reading ---------- */
@@ -339,13 +425,14 @@ async function scan(source) {
 const jobs = {
   init, openMore,
   // area: what is on screen. parts: areas to search, as [x, y, w, h] from 0 to 1. looks: things to study in the same picture.
-  async find({ bitmap, parts, area, looks = [], careful }) {
+  async find({ bitmap, parts, area, looks = [], careful, want }) {
     const found = [];
     for (const part of parts) found.push({ part, found: await detect(bitmap, part, onGpu || careful ? 640 : 448, area) });
-    return { found, seen: await examine(bitmap, looks, careful) };
+    return { found, seen: await examine(bitmap, looks, careful), spot: want ? await seek(bitmap, want, want.spots, area, want.read) : null };
   },
   look: ({ bitmap, looks }) => examine(bitmap, looks, true),
   scan: ({ bitmap }) => scan(bitmap),
+  where: ({ bitmap, area }) => where(bitmap, area),
 };
 
 let line = Promise.resolve();       // one job at a time

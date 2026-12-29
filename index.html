@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Smart camera</title>
-<meta name="claude:search" content="A camera app for your phone that names what it sees. Point it at something and its name appears in large letters, with the brand when there is a logo or printed name; everything else in view gets a small dot and label. Teach it people and belongings and it recognises them. Dark petrol full-screen viewfinder, one round button, an ice-blue frame that glides between things. Also known as an object detector, product and brand scanner, face recognition camera or visual search.">
+<meta name="claude:search" content="A camera app for your phone that names what it sees. Point it at something and its name appears in large letters, with the brand when there is a logo or printed name; everything else in view gets a small label that stays on it as you move. Teach it people and belongings and it recognises them, remembers where it last saw your things, and can guide you to something you ask it to find. It also says what kind of place you are in. Dark petrol full-screen viewfinder, one round button, an ice-blue frame that glides between things. Also known as an object detector, product and brand scanner, face recognition camera or visual search.">
 <!-- The browser itself blocks everything except this app's own files. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
@@ -87,6 +87,9 @@
 
   <header id="top">
     <button id="btnSettings" class="round" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/></svg></button>
+    <p id="place" aria-live="polite"></p>
+    <div id="hunt" hidden><span>Finding <b id="huntName"></b></span><button id="huntStop">Stop</button></div>
+    <button id="btnPick" class="round" aria-label="Open a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="17" height="14" rx="3"/><circle cx="9" cy="10" r="1.600"/><path d="M5 17l5-4 3 2 3-3 4 4"/></svg></button>
     <button id="btnFlip" class="round" aria-label="Switch camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 0 1 14-5l2 2M20 3v5h-5M20 13a8 8 0 0 1-14 5l-2-2M4 21v-5h5"/></svg></button>
   </header>
   <p id="toast" role="status"></p>
@@ -95,8 +98,8 @@
     <div id="ask" hidden><img id="askThumb" alt=""><span>Do you know this person?</span><button id="askYes" class="main">Add name</button><button id="askNo">Not now</button></div>
     <div id="card" role="group" aria-labelledby="cardName" hidden>
       <button id="cardClose" class="round" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
-      <h2 id="cardName" aria-live="polite"></h2>
-      <p id="cardAbout"></p>
+      <img id="cardPic" alt="" hidden>
+      <div class="words"><h2 id="cardName" aria-live="polite"></h2><p id="cardAbout"></p></div>
       <div id="cardMaybe"></div>
       <div class="go"><button id="cardAsk" class="main" hidden>Ask Claude</button><button id="cardTeach">Teach its name</button></div>
     </div>
@@ -105,7 +108,7 @@
     <p id="scene"></p>
     <ul id="list" aria-label="In this picture"></ul>
     <nav class="dock live" aria-label="Camera">
-      <button id="btnPick" class="side" aria-label="Open a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="17" height="14" rx="3"/><circle cx="9" cy="10" r="1.600"/><path d="M5 17l5-4 3 2 3-3 4 4"/></svg>Photos</button>
+      <button id="btnFind" class="side" aria-label="Find something"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L20.500 20.500"/></svg>Find</button>
       <button id="btnShutter" aria-label="Take picture"></button>
       <button id="btnPeople" class="side" aria-label="People and things it knows"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.500" r="4"/><path d="M4.500 20c1-4 4-6 7.500-6s6.500 2 7.500 6"/></svg>Known</button>
     </nav>
@@ -128,6 +131,16 @@
   </form>
 </dialog>
 
+<dialog id="findBox" aria-labelledby="findTitle">
+  <form id="findForm">
+    <h2 id="findTitle">What are you looking for?</h2>
+    <input id="findInput" maxlength="40" autocomplete="off" enterkeyhint="search" placeholder="Keys, umbrella, Nike…" aria-labelledby="findTitle">
+    <ul id="findList" aria-label="Things to find"></ul>
+    <p class="note" id="findNote" role="status"></p>
+    <button type="button" class="plain" data-close>Cancel</button>
+  </form>
+</dialog>
+
 <dialog id="peopleBox" aria-labelledby="peopleTitle">
   <h2 id="peopleTitle">What it knows</h2>
   <ul id="people"></ul>
@@ -142,6 +155,7 @@
     <span class="ends"><span>Only sure names</span><span>More guesses</span></span>
   </label>
   <label class="switch" id="talkRow">Say names aloud <input id="btnSpeak" type="checkbox" role="switch"></label>
+  <label class="switch">Remember where my things were <input id="remember" type="checkbox" role="switch"></label>
   <p class="note" id="privacy">Everything is worked out on this device.</p>
   <p class="note" id="installHelp" hidden></p>
   <div class="go"><button class="main" type="button" data-close>Done</button><button type="button" id="btnInstall" hidden>Install app</button><button type="button" id="btnExit">Turn camera off</button><claude-share></claude-share></div>
