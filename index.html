@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Smart camera</title>
+<meta name="claude:search" content="A camera app for your phone that names what it sees. Point it at something and its name appears in large letters, with the brand when there is a logo or printed name; everything else in view gets a small dot and label. Teach it people and belongings and it recognises them. Dark petrol full-screen viewfinder, one round button, an ice-blue frame that glides between things. Also known as an object detector, product and brand scanner, face recognition camera or visual search.">
+<!-- The browser itself blocks everything except this app's own files. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#062a30">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-mode="start">
+
+<main id="start">
+  <svg class="scene" id="scene1" viewBox="0 -90 800 930" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Drawing of a living room. A frame moves from thing to thing and names each one: window, lamp, plant, cup, and a person named Maya">
+    <defs>
+      <linearGradient id="dusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2c6f86"/><stop offset="1" stop-color="#f2a98a"/></linearGradient>
+      <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe2b8" stop-opacity=".5"/><stop offset="1" stop-color="#ffe2b8" stop-opacity="0"/></linearGradient>
+    </defs>
+    <path fill="#0f4c55" d="M-600-600h2000v1160H-600z"/>
+    <path fill="#0a363d" d="M-600 560h2000v900H-600z"/>
+    <ellipse cx="420" cy="632" rx="330" ry="52" fill="#14606a"/>
+    <!-- window -->
+    <path fill="#08313a" d="M96 92h230v270H96z"/>
+    <path fill="url(#dusk)" d="M108 104h206v246H108z"/>
+    <circle cx="256" cy="262" r="26" fill="#ffe2b8"/>
+    <path fill="#1d5566" d="M108 350v-48l52-34 44 30 48-20 62 40v32z"/>
+    <path fill="#08313a" d="M206 104h10v246h-10zM108 222h206v9H108z"/>
+    <!-- lamp -->
+    <path fill="url(#glow)" d="M560 214h110l92 346H468z"/>
+    <path fill="#08313a" d="M611 210h8v372h-8z"/>
+    <ellipse cx="615" cy="586" rx="44" ry="9" fill="#08313a"/>
+    <path fill="#ffe2b8" d="M582 132h66l28 84H554z"/><path fill="#f5c78f" d="M634 132h14l28 84h-24z"/>
+    <!-- plant -->
+    <g fill="#2f9c78"><path d="M116 520C70 470 50 420 62 372c40 24 62 80 62 148z"/><path d="M122 520c-6-70 10-130 46-164 18 54 0 118-34 166z"/></g>
+    <path fill="#1f7a60" d="M128 522c18-52 50-84 92-92-6 48-40 82-84 96z"/>
+    <path fill="#e8f1ee" d="M84 516h92l-12 92H96z"/><path fill="#b9d3cf" d="M148 516h28l-12 92h-24z"/>
+    <!-- chair -->
+    <path fill="#d9d2f0" d="M262 392c0-30 20-46 48-46h176c28 0 48 16 48 46v156H262z"/>
+    <path fill="#b4a9dc" d="M236 470c0-20 12-32 30-32s30 12 30 32v36h204v-36c0-20 12-32 30-32s30 12 30 32v108H236z"/>
+    <path fill="#08313a" d="M258 578h14l-6 48h-10zM524 578h14l2 48h-10z"/>
+    <!-- person -->
+    <path fill="#1b2f4a" d="M330 506h136l26 116h-44l-32-62h-36l-32 62h-44z"/>
+    <path fill="#ff7a59" d="M330 510c-10-70-2-130 26-150h84c28 20 36 80 26 150z"/>
+    <path fill="#dc5a3c" d="M440 360c28 20 36 80 26 150h-34c10-50 14-104 8-150z"/>
+    <path fill="#a86647" d="M380 326h36v40c-10 12-26 12-36 0z"/>
+    <path fill="#c47f5c" d="M352 268c0-36 20-56 46-56s46 20 46 56c0 42-22 72-46 72s-46-30-46-72z"/>
+    <path fill="#1c1a26" d="M344 292c-14-60 14-102 56-102s68 40 54 100c-8-10-10-28-14-42-28 4-58-2-72-16-6 18-10 42-24 60z"/>
+    <g fill="#1c1a26"><circle cx="380" cy="276" r="4"/><circle cx="416" cy="276" r="4"/></g>
+    <path d="M384 306q14 12 28 0" fill="none" stroke="#1c1a26" stroke-width="4" stroke-linecap="round"/>
+    <!-- table and cup -->
+    <path fill="#e8f1ee" d="M640 508h140v12H640z"/><path fill="#b9d3cf" d="M652 520h10v104h-10zM758 520h10v104h-10z"/>
+    <path fill="#ff7a59" d="M688 468h40v34q0 6-6 6h-28q-6 0-6-6z"/><path d="M728 476c20-2 20 24 0 22" fill="none" stroke="#ff7a59" stroke-width="6"/>
+    <!-- names: a dot for each thing, and one frame that visits them in turn -->
+    <g id="stops">
+      <g data-name="Window" data-at="84 80 254 294"><circle cx="206" cy="221" r="8" fill="#03181c" opacity=".5"/><circle cx="206" cy="221" r="4.500" fill="#fff"/><text x="222" y="227">Window</text></g>
+      <g data-name="Lamp" data-at="542 120 146 478"><circle cx="615" cy="170" r="8" fill="#03181c" opacity=".5"/><circle cx="615" cy="170" r="4.500" fill="#fff"/><text x="631" y="176">Lamp</text></g>
+      <g data-name="Plant" data-at="46 358 184 260"><circle cx="130" cy="430" r="8" fill="#03181c" opacity=".5"/><circle cx="130" cy="430" r="4.500" fill="#fff"/><text x="146" y="436">Plant</text></g>
+      <g data-name="Cup" data-at="676 456 76 64"><circle cx="711" cy="488" r="8" fill="#03181c" opacity=".5"/><circle cx="711" cy="488" r="4.500" fill="#fff"/><text x="727" y="494">Cup</text></g>
+      <g data-name="Maya" data-at="334 180 130 172" data-face></g>
+    </g>
+    <rect id="roam" x="84" y="80" width="254" height="294" rx="30"/>
+    <text id="roamName" text-anchor="middle"></text>
+  </svg>
+  <section class="pitch">
+    <h1>Smart camera</h1>
+    <p>Point it at something and see what it is.</p>
+    <button id="btnCamera" class="main big">Start</button>
+    <button id="btnPhoto" class="plain">Use a photo instead</button>
+    <p id="startNote" class="note" role="status">What it sees stays on your device. The first start downloads about 160 MB.</p>
+  </section>
+</main>
+
+<main id="stage" hidden>
+  <video id="video" playsinline muted></video>
+  <canvas id="still"></canvas>
+  <canvas id="overlay"></canvas>
+  <div id="labels"></div>
+  <div id="sweep"></div>
+
+  <header id="top">
+    <button id="btnSettings" class="round" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/></svg></button>
+    <button id="btnFlip" class="round" aria-label="Switch camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 0 1 14-5l2 2M20 3v5h-5M20 13a8 8 0 0 1-14 5l-2-2M4 21v-5h5"/></svg></button>
+  </header>
+  <p id="toast" role="status"></p>
+
+  <section id="bottom">
+    <div id="ask" hidden><img id="askThumb" alt=""><span>Do you know this person?</span><button id="askYes" class="main">Add name</button><button id="askNo">Not now</button></div>
+    <div id="card" role="group" aria-labelledby="cardName" hidden>
+      <button id="cardClose" class="round" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+      <h2 id="cardName" aria-live="polite"></h2>
+      <p id="cardAbout"></p>
+      <div id="cardMaybe"></div>
+      <div class="go"><button id="cardAsk" class="main" hidden>Ask Claude</button><button id="cardTeach">Teach its name</button></div>
+    </div>
+    <button id="hero"><span id="heroName"></span><span id="heroAbout"></span></button>
+    <p id="more" role="status"></p>
+    <p id="scene"></p>
+    <ul id="list" aria-label="In this picture"></ul>
+    <nav class="dock live" aria-label="Camera">
+      <button id="btnPick" class="side" aria-label="Open a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="17" height="14" rx="3"/><circle cx="9" cy="10" r="1.600"/><path d="M5 17l5-4 3 2 3-3 4 4"/></svg>Photos</button>
+      <button id="btnShutter" aria-label="Take picture"></button>
+      <button id="btnPeople" class="side" aria-label="People and things it knows"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.500" r="4"/><path d="M4.500 20c1-4 4-6 7.500-6s6.500 2 7.500 6"/></svg>Known</button>
+    </nav>
+    <nav class="dock still" aria-label="Picture">
+      <button id="btnBack" class="side"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500L8 12l6.500 6.500"/></svg>Back</button>
+      <button id="btnAsk" class="main" hidden>Name everything</button>
+      <button id="btnSave" class="side"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.500 11l4.500 4.500 4.500-4.500M5 20h14"/></svg>Save</button>
+    </nav>
+  </section>
+</main>
+
+<dialog id="nameBox" aria-labelledby="nameTitle">
+  <form id="nameForm">
+    <img id="nameThumb" alt="The face you picked">
+    <h2 id="nameTitle">Who is this?</h2>
+    <input id="nameInput" maxlength="40" autocomplete="off" list="known" placeholder="Type a name" aria-labelledby="nameTitle">
+    <datalist id="known"></datalist>
+    <p class="note" id="nameNote"></p>
+    <div class="go"><button class="main" type="submit">Save</button><button type="button" data-close>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="peopleBox" aria-labelledby="peopleTitle">
+  <h2 id="peopleTitle">What it knows</h2>
+  <ul id="people"></ul>
+  <p class="note">Tap a face to add a person. Tap any object, then Teach its name, to add your own things.</p>
+  <div class="go"><button class="main" type="button" data-close>Done</button><button type="button" id="btnForget">Forget all</button></div>
+</dialog>
+
+<dialog id="settingsBox" aria-labelledby="settingsTitle">
+  <h2 id="settingsTitle">Settings</h2>
+  <label for="sens">How much to show
+    <input id="sens" type="range" min="0" max="100" value="48">
+    <span class="ends"><span>Only sure names</span><span>More guesses</span></span>
+  </label>
+  <label class="switch" id="talkRow">Say names aloud <input id="btnSpeak" type="checkbox" role="switch"></label>
+  <p class="note" id="privacy">Everything is worked out on this device.</p>
+  <p class="note" id="installHelp" hidden></p>
+  <div class="go"><button class="main" type="button" data-close>Done</button><button type="button" id="btnInstall" hidden>Install app</button><button type="button" id="btnExit">Turn camera off</button><claude-share></claude-share></div>
+</dialog>
+
+<input id="file" type="file" accept="image/*" hidden>
+<script src="app.js" type="module"></script>
+</body>
+</html>
