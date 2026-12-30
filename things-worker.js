@@ -3,6 +3,7 @@
 //  look  studies one object: its exact name and brand logo (SigLIP 2), the words printed on it (PP-OCRv5),
 //        and a fingerprint to know it by
 //  where says what kind of place this is; seek hunts for one thing the person asked for
+// The Chinese app (zh/) uses this same file: it sends its own word lists with 'init', and gets a reader for Chinese print.
 // The finder loads first so the camera is usable quickly; the rest follows in the background.
 import { FINE_NAMES, FINER, THING_NAMES, NO_BRAND, TITLED, PERSON } from './names.js';
 import { BRANDS, brandIn, wordsOn } from './brands.js';
@@ -39,8 +40,14 @@ const SUMS = {
   'models/words.bin': [0, '0563183fda741b6c8c2f55b4da5334c8abfb547154587d23f3b3d19e7ee1b412'],
   'models/types.bin': [0, '86dba0397e199fb404e0774ca75ba4b6bfaa6afbb1e9fdfd8014fb05efa996b4'],
   'models/places.bin': [0, '700d220b0104d91adcddc1017c1ce7d10dfcb3c9d761885f3bdc35d88504155b'],
+  // Only for the Chinese app.
+  'models/text-read-zh': [1, '6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884'],
+  'models/letters-zh.json': [0, 'b50d01361bea9087ccb896a6381c1a8334e2af14ae0f1036571bd06cdc3832bf'],
+  'models/home-zh.bin': [0, 'aeebdb1a5638eae031b07cb0410a26284ac34a37f06b6e16a5881c51338e6877'],
 };
 const CLASSES = 366, SIZE = 768;
+// Set by the Chinese app only: { brands: [[print, name]], home: [[name, [kinds it can be]]] }.
+let zh = null;
 let cores = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
 let ort, detector, looker, finder, reader, words, places, letters, onGpu = false;
 
@@ -96,7 +103,8 @@ async function gpuIsRight() {
   const near = (f, box) => f.box.every((v, i) => Math.abs(v - box[i]) < 0.04);
   return took < 1200 && CHECKS.every(([name, score, box]) => found.some(f => f.name === name && Math.abs(f.score - score) < 0.12 && near(f, box)));
 }
-async function init({ noGpu, oneCore }) {
+async function init({ noGpu, oneCore, chinese }) {
+  if (chinese) { zh = chinese; addTypes(zh.home.map(([name]) => ({ name, strict: true })), zh.home.map(h => h[1])); }
   if (oneCore) cores = 1;
   const tell = n => postMessage({ type: 'bytes', n });
   if (!noGpu && await gpuReady()) {
@@ -112,10 +120,11 @@ async function init({ noGpu, oneCore }) {
 let extras = null;
 async function fetchMore() {
   const tell = n => postMessage({ type: 'more', n });
-  const [look, list, kinds, spots, find, read, chars] = await Promise.all([
-    load('models/look', tell), load('models/words.bin', tell), load('models/types.bin', tell), load('models/places.bin', tell), load('models/text-find', tell), load('models/text-read', tell), fetch(at('models/letters.json')).then(r => r.json()),
+  const [look, list, kinds, spots, find, read, chars, home] = await Promise.all([
+    load('models/look', tell), load('models/words.bin', tell), load('models/types.bin', tell), load('models/places.bin', tell), load('models/text-find', tell), load(zh ? 'models/text-read-zh' : 'models/text-read', tell),
+    zh ? load('models/letters-zh.json', tell).then(b => JSON.parse(new TextDecoder().decode(b))) : fetch(at('models/letters.json')).then(r => r.json()), zh && load('models/home-zh.bin', tell),
   ]);
-  extras = { look, list, kinds, spots, find, read, chars };
+  extras = { look, list, kinds, spots, find, read, chars, home };
 }
 // The fingerprint of the lamp in the drawing must come out as the known one.
 async function looksRight() {
@@ -134,12 +143,13 @@ function rows(bytes) {
   return out;
 }
 async function openMore() {
-  const { look, list, kinds, spots, find, read, chars } = extras;
+  const { look, list, kinds, spots, find, read, chars, home } = extras;
   extras = null;
   letters = chars;
   // One long list: everyday names, finer names, brand logos, brand products, exact types.
-  const first = rows(list), last = rows(kinds);
-  words = new Float32Array(first.length + last.length); words.set(first); words.set(last, first.length);
+  const parts = [list, kinds, ...(home ? [home] : [])].map(rows);
+  words = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((n, p) => { words.set(p, n); return n + p.length; }, 0);
   places = rows(spots);
   if (onGpu) {
     // The same kind of check as the finder gets; if it fails, this one model runs on the processor.
@@ -216,6 +226,11 @@ for (const { of, names, makes, strict } of TYPES) {
   for (const k of of) typesFor.set(k, [...(typesFor.get(k) || []), ...rows]);
   for (const r of rows) typeOf[r - TYPE].rows = rows;
 }
+// More types from the page. kinds: for each one, the everyday things it can turn out to be.
+function addTypes(list, kinds) {
+  const from = typeOf.length, rows = list.map((_, i) => TYPE + from + i);
+  list.forEach((t, i) => { typeOf.push({ ...t, rows }); for (const k of kinds[i]) typesFor.set(k, [...(typesFor.get(k) || []), rows[i]]); });
+}
 const nameAt = i => i < FINE ? THING_NAMES[i] : i < LOGO ? FINE_NAMES[i - FINE] : typeOf[i - TYPE].name;
 // Which of these names it is, and how sure that is from 0 to 1, given that it is one of them. The same name listed twice counts once.
 function which(print, list) {
@@ -235,8 +250,21 @@ function which(print, list) {
   return { names, make, makeShare: (w || 0) / all };
 }
 // Look-alikes on a shelf need a clearer winner.
-const enough = q => q.share > (q.strict ? 0.5 : SURE_TYPE);
+const enough = q => q.share > (q.strict ? 0.5 : SURE_TYPE) + (zh ? 0.1 : 0);
 const SURE_TYPE = 0.36, SURE_MAKE = 0.7;
+// Brands printed in Chinese are looked up as they stand. A short one must be most of its line, since it may be an ordinary word.
+function brandOn(lines) {
+  const latin = brandIn(lines);
+  if (latin || !zh) return latin;
+  let best = null;
+  for (const { text, sure, size } of lines) if (sure > 0.8) for (const [print, name] of zh.brands) {
+    if (!text.includes(print) || (print.length < 3 && text.replace(/[^\p{L}\p{N}]/gu, '').length > print.length + 2)) continue;
+    const score = print.length * Math.sqrt(size);
+    if (!best || score > best.score) best = { brand: name, sure, score };
+  }
+  return best;
+}
+const wordsSeen = lines => !zh ? wordsOn(lines) : lines.filter(l => l.sure > 0.88 && /\p{Script=Han}{2}|\p{L}{3}/u.test(l.text) && l.size > 0.004).sort((a, b) => b.size - a.size).slice(0, 2).map(l => l.text);
 function logoOn(print) {
   let best = -1, top = -9, next = -9;
   for (let i = 0; i < BRANDS.length; i++) {
@@ -294,9 +322,9 @@ async function examine(source, looks, careful) {
       let lines = [];
       if (look.read) {
         lines = await readText(source, look.box, careful ? 640 : 480, careful ? 8 : 5);
-        out.words = wordsOn(lines);
+        out.words = wordsSeen(lines);
         if (TITLED.has(out.name)) { seen.push(out); continue; }
-        const said = brandIn(lines);
+        const said = brandOn(lines);
         if (said && (said.sure > 0.7 || said.brand === logo.brand)) out.brand = { name: said.brand, how: 'print' };
       }
       if (!out.brand && out.make) out.brand = { name: out.make, how: 'shape' };
@@ -323,7 +351,7 @@ async function where(source, area) {
 async function seek(source, { row, brand }, spots, area, read) {
   if (!looker) return null;
   if (brand && read) {
-    const lines = await readText(source, area, 640, 10), l = lines.find(l => { const said = brandIn([l]); return said?.brand === brand && said.sure > 0.7; });
+    const lines = await readText(source, area, 640, 10), l = lines.find(l => { const said = brandOn([l]); return said?.brand === brand && said.sure > 0.7; });
     if (l) return l.box;
   }
   let best = null, top = 0;
@@ -341,14 +369,14 @@ async function seek(source, { row, brand }, spots, area, read) {
 /* ---------- reading ---------- */
 
 const PHOTO_MEAN = [0.485, 0.456, 0.406], PHOTO_STD = [0.229, 0.224, 0.225], BLUE_FIRST = [2, 1, 0];
-async function readText(source, box, size, most = 8) {
+async function readText(source, box, size, most = 8, tiny = false) {
   const W = source.width, H = source.height, x0 = Math.max(0, box[0] - box[2] * 0.03), y0 = Math.max(0, box[1] - box[3] * 0.03);
   const area = [x0, y0, Math.min(1 - x0, box[2] * 1.06), Math.min(1 - y0, box[3] * 1.06)], pw = area[2] * W, ph = area[3] * H, k = size / Math.max(pw, ph);
   const w = Math.max(32, Math.round(pw * k / 32) * 32), h = Math.max(32, Math.round(ph * k / 32) * 32);
   put(source, area, w, h);
   const map = (await finder.run({ [finder.inputNames[0]]: numbers(w, h, PHOTO_MEAN, PHOTO_STD, BLUE_FIRST) }))[finder.outputNames[0]].data;
   const lines = [];
-  for (const [cx, cy, bw, bh, turn] of patches(map, w, h).filter(p => p[2] * p[3] > 0.0015 * w * h || Math.min(p[2], p[3]) > 14).slice(0, most)) {
+  for (const [cx, cy, bw, bh, turn] of patches(map, w, h).filter(p => p[2] * p[3] > 0.0015 * w * h || Math.min(p[2], p[3]) > (tiny ? 7 : 14)).slice(0, most)) {
     const X = area[0] * W + cx * pw / w, Y = area[1] * H + cy * ph / h, lw = bw * pw / w, lh = bh * ph / h, side = Math.max(lw, lh), c = Math.abs(Math.cos(turn)), d = Math.abs(Math.sin(turn)), ow = lw * c + lh * d, oh = lw * d + lh * c;
     let got = await readLine(source, X, Y, lw, lh, turn);
     // Sideways print can run either way: if it reads badly, turn it round.
@@ -390,10 +418,10 @@ async function readLine(source, x, y, w, h, turn, over = false) {
   if (h > w * 1.5) { [w, h] = [h, w]; turn += Math.PI / 2; }
   if (turn > Math.PI / 2 + 0.01) turn -= Math.PI;
   if (over) turn += Math.PI;
-  const wide = Math.min(640, Math.max(48, Math.round(48 * w / h)));
+  const wide = Math.min(zh ? 1920 : 640, Math.max(48, Math.round(48 * w / h)));
   sheet(wide, 48); ink.fillStyle = '#808080'; ink.fillRect(0, 0, wide, 48);
   ink.translate(wide / 2, 24); ink.scale(wide / w, 48 / h); ink.rotate(-turn); ink.translate(-x, -y); ink.drawImage(source, 0, 0);
-  const res = (await reader.run({ [reader.inputNames[0]]: numbers(wide, 48, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5], BLUE_FIRST, Math.max(160, wide)) }))[reader.outputNames[0]];
+  const res = (await reader.run({ [reader.inputNames[0]]: numbers(wide, 48, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5], BLUE_FIRST, Math.max(zh ? 320 : 160, wide)) }))[reader.outputNames[0]];
   const [, steps, n] = res.dims, d = res.data;
   let text = '', sum = 0, count = 0, last = 0;
   for (let i = 0; i < steps; i++) {
@@ -405,13 +433,27 @@ async function readLine(source, x, y, w, h, turn, over = false) {
   return { text: text.trim(), sure: count ? sum / count : 0 };
 }
 
+// Everything printed in the picture, row by row in reading order: [{ text, sure }].
+async function readAll(source) {
+  const long = Math.max(source.width, source.height), lines = (await readText(source, [0, 0, 1, 1], Math.min(1472, Math.max(960, long)), 90, true))
+    .filter(l => l.sure > 0.6 && /[\p{L}\p{N}]/u.test(l.text) && (l.sure > 0.85 || [...l.text].length > 1));
+  // Upright columns are read from right to left, after the ordinary rows.
+  const tall = l => l.box[3] * source.height > 1.8 * l.box[2] * source.width && [...l.text].length > 1, rows = [];
+  for (const l of lines.filter(l => !tall(l)).sort((a, b) => a.box[1] + a.box[3] / 2 - b.box[1] - b.box[3] / 2)) {
+    const mid = l.box[1] + l.box[3] / 2, row = rows.find(r => r.some(q => Math.abs(q.box[1] + q.box[3] / 2 - mid) < 0.45 * Math.min(q.box[3], l.box[3]) && Math.max(q.box[3], l.box[3]) < 1.9 * Math.min(q.box[3], l.box[3])));
+    if (row) row.push(l); else rows.push([l]);
+  }
+  const columns = lines.filter(tall).sort((a, b) => b.box[0] - a.box[0]).map(l => [l]);
+  return [...rows, ...columns].map(r => { r.sort((a, b) => a.box[0] - b.box[0]); return { text: r.map(l => l.text).join('  '), sure: Math.min(...r.map(l => l.sure)) }; });
+}
+
 // Brand names and logos anywhere in the picture, for signs and for things the finder has no word for.
 async function scan(source) {
   if (!looker) return [];
   const lines = (await readText(source, [0, 0, 1, 1], 960, 14)).map(l => ({ ...l, size: Math.max(l.size, 0.01) })), marks = [];
   let looked = 0;
   for (const l of lines) {
-    const said = brandIn([l]);
+    const said = brandOn([l]);
     if (said?.sure > 0.8) { marks.push({ name: said.brand, how: 'print', box: l.box }); continue; }
     if (looked++ > 4 || Math.min(l.spot[2] * source.width, l.spot[3] * source.height) < 40) continue;
     const close = logoOn(await fingerprint(source, l.spot, 1.6));
@@ -432,6 +474,7 @@ const jobs = {
   },
   look: ({ bitmap, looks }) => examine(bitmap, looks, true),
   scan: ({ bitmap }) => scan(bitmap),
+  read: ({ bitmap }) => reader ? readAll(bitmap) : null,
   where: ({ bitmap, area }) => where(bitmap, area),
 };
 

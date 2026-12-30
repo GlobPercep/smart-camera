@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>大字相机</title>
+<!-- The browser itself blocks everything except this app's own files. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="对准东西，大字告诉您它叫什么，还能用中文读出来。">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#04262c">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="大字相机">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-mode="start">
+
+<main id="start">
+  <header class="hello">
+    <img src="icons/icon-192.png" alt="" width="192" height="192">
+    <h1 data-t>大字相机</h1>
+    <p data-t>对准东西，就告诉您它叫什么，还能读给您听。</p>
+  </header>
+  <section class="choose">
+    <section id="install" hidden aria-labelledby="installTitle">
+      <h2 id="installTitle"></h2>
+      <ol id="installSteps"></ol>
+      <button id="btnInstall" class="main" hidden data-t>安装到桌面</button>
+    </section>
+    <div class="pick" data-set="script" role="group" data-l="文字"><button data-v="s">简体字</button><button data-v="t">繁體字</button></div>
+    <div class="pick" data-set="voice" role="group" data-l="声音"><button data-v="zh-CN" data-t>普通话</button><button data-v="zh-HK" data-t>粤语</button></div>
+    <button id="btnCamera" class="main huge" data-t>开始</button>
+    <p id="startNote" class="note" role="status" data-t>第一次打开要下载约170兆，请连上无线网。看到的画面只留在这台设备上。</p>
+  </section>
+</main>
+
+<main id="stage" hidden>
+  <section id="view" data-l="镜头画面">
+    <video id="video" playsinline muted></video>
+    <canvas id="still"></canvas>
+    <canvas id="overlay"></canvas>
+    <div id="labels"></div>
+    <header id="top">
+      <button id="btnSettings" class="over"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/></svg><span data-t>设置</span></button>
+      <p id="place" class="over" aria-live="polite"></p>
+    </header>
+  </section>
+  <section id="panel">
+    <div id="tell">
+      <button id="hero"><span id="heroName"></span><span id="heroAbout"></span></button>
+      <div id="maybe"></div>
+      <p id="more" role="status"></p>
+    </div>
+    <nav class="dock">
+      <button id="btnTalk" class="main"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/><path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"/></svg><span></span></button>
+      <button id="btnRead"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5.500A1.500 1.500 0 0 1 5.500 4H8M16 4h2.500A1.500 1.500 0 0 1 20 5.500V8M20 16v2.500a1.500 1.500 0 0 1-1.500 1.500H16M8 20H5.500A1.500 1.500 0 0 1 4 18.500V16M8 9h8M12 9v7.500M9.500 16.500h5"/></svg><span data-t>读文字</span></button>
+      <button id="btnFind" class="live"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L20.500 20.500"/></svg><span data-t>找东西</span></button>
+      <button id="huntStop" class="live"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg><span data-t>不找了</span></button>
+      <button id="btnTeach" class="still"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l1-4L16.500 4.500l3 3L9 18z"/></svg><span data-t>起名字</span></button>
+      <button id="btnBack" class="still"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500L8 12l6.500 6.500"/></svg><span data-t>返回</span></button>
+    </nav>
+  </section>
+</main>
+
+<main id="page" hidden aria-labelledby="pageTitle">
+  <h1 id="pageTitle"></h1>
+  <div id="pageBody"><ol id="lines"></ol><p id="pageNote" class="note"></p></div>
+  <nav class="dock">
+    <button id="pageTalk" class="main"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/><path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"/></svg><span></span></button>
+    <button id="pageSnap"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.500A1.500 1.500 0 0 1 5.500 7H8l1.500-2h5L16 7h2.500A1.500 1.500 0 0 1 20 8.500v8a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 4 16.500z"/><circle cx="12" cy="12.500" r="3.300"/></svg><span data-t>拍清楚点</span></button>
+    <button id="pageBack"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500L8 12l6.500 6.500"/></svg><span data-t>返回</span></button>
+  </nav>
+</main>
+<p id="toast" role="status"></p>
+
+<dialog id="nameBox" aria-labelledby="nameTitle">
+  <form id="nameForm">
+    <img id="nameThumb" alt="">
+    <h2 id="nameTitle"></h2>
+    <input id="nameInput" maxlength="20" autocomplete="off" data-p="写上名字" aria-labelledby="nameTitle">
+    <p class="note" id="nameNote"></p>
+    <div class="go"><button class="main" type="submit" data-t>记住</button><button type="button" data-close data-t>取消</button></div>
+  </form>
+</dialog>
+
+<dialog id="findBox" aria-labelledby="findTitle">
+  <form id="findForm">
+    <h2 id="findTitle" data-t>您要找什么？</h2>
+    <ul id="findList"></ul>
+    <input id="findInput" maxlength="20" autocomplete="off" enterkeyhint="search" data-p="也可以写在这里" aria-labelledby="findTitle">
+    <p class="note" id="findNote" role="status"></p>
+    <button type="button" data-close data-t>取消</button>
+  </form>
+</dialog>
+
+<dialog id="peopleBox" aria-labelledby="peopleTitle">
+  <h2 id="peopleTitle" data-t>我认识的人和东西</h2>
+  <ul id="people"></ul>
+  <p class="note" data-t>点一下画面里的脸或东西，再点“起名字”，它就会记住。</p>
+  <button class="main" type="button" data-close data-t>好了</button>
+</dialog>
+
+<dialog id="settingsBox" aria-labelledby="settingsTitle">
+  <h2 id="settingsTitle" data-t>设置</h2>
+  <div class="row"><b data-t>字的大小</b><div class="pick" data-set="size" role="group" data-l="字的大小"><button data-v="1" data-t>大</button><button data-v="1.200" data-t>特大</button></div></div>
+  <div class="row"><b data-t>文字</b><div class="pick" data-set="script" role="group" data-l="文字"><button data-v="s">简体字</button><button data-v="t">繁體字</button></div></div>
+  <div class="row"><b data-t>声音</b><div class="pick" data-set="voice" role="group" data-l="声音"><button data-v="zh-CN" data-t>普通话</button><button data-v="zh-HK" data-t>粤语</button></div></div>
+  <div class="row"><b data-t>说话快慢</b><div class="pick" data-set="rate" role="group" data-l="说话快慢"><button data-v="0.750" data-t>慢</button><button data-v="0.950" data-t>正常</button></div></div>
+  <label class="switch"><span data-t>对准后自动读出来</span><input id="auto" type="checkbox" role="switch"></label>
+  <label class="switch"><span data-t>记下我的东西放在哪里</span><input id="remember" type="checkbox" role="switch"></label>
+  <div class="tools">
+    <button type="button" id="btnTry" data-t>试听声音</button>
+    <button type="button" id="btnPeople" data-t>我认识的人和东西</button>
+    <button type="button" id="btnPick" data-t>打开照片</button>
+    <button type="button" id="btnFlip" data-t>换前后镜头</button>
+    <button type="button" id="btnExit" data-t>关掉镜头</button>
+  </div>
+  <p class="note" data-t>没有声音？请把音量调大，并关掉静音。画面和照片都不会离开这台设备。</p>
+  <button class="main" type="button" data-close data-t>好了</button>
+</dialog>
+
+<input id="file" type="file" accept="image/*" hidden>
+<input id="snap" type="file" accept="image/*" capture="environment" hidden>
+<script src="app.js" type="module"></script>
+</body>
+</html>

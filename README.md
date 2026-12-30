@@ -19,6 +19,18 @@ Open the app's web address (HTTPS) on your phone.
 
 The first start downloads about 125 to 160 MB, so use Wi-Fi. The camera is usable after the first part; brands, exact names and faces arrive a little later.
 
+## 大字相机: the Chinese app for older people
+
+The folder `zh/` is a second app at `/zh/` on the same address. It shares the finding engine and models with the first, and has its own screen, names and settings.
+
+- Everything is in Chinese, simplified or traditional, in very large type.
+- 朗读 says aloud what the camera sees, in Mandarin or Cantonese, with the voices built into the device.
+- 读文字 reads printed Chinese and English aloud line by line: labels, letters, signs.
+- 找东西 looks for something you choose. 起名字 teaches it your own things.
+- It also knows about 160 things from Chinese homes, and about 360 brands by their Chinese print.
+
+On an iPad: scan `zh/qr/qr-code.png` with the Camera app (`zh/qr/print.pdf` is a page to print) or open the address in Safari, tap Share, then 添加到主屏幕. The first start downloads about 170 MB. Read medicine names, doses and amounts of money a second time with someone else.
+
 ## Try it on a computer
 
     python3 -m http.server 8000
@@ -44,6 +56,7 @@ It makes mistakes, mostly with small, dark or half-hidden things. Exact types ar
 - `app.js`: camera, tracking, labels, teaching, saving
 - `things-worker.js`: finding, exact names, brands, reading
 - `names.js`, `types.js`, `brands.js`, `places.js`: the names people see, and matching print to brands
+- `zh/`: the Chinese app. `names.js` holds the Chinese names, `traditional.js` the same words in traditional characters.
 - `sw.js`, `app.webmanifest`, `icons/`: installing and offline use. Raise `RELEASE` in `sw.js` with every change, and `VERSION` when a file in `lib/` or `models/` is replaced.
 
 Models over 25 MB are stored in numbered parts, for example `look.1.bin` to `look.3.bin`. Joined in order they are the original file.
@@ -59,7 +72,10 @@ Models over 25 MB are stored in numbered parts, for example `look.1.bin` to `loo
 | `models/look` | Hugging Face `onnx-community/siglip2-base-patch32-256-ONNX`, revision `7efccb86` (vision, q4f16); Google SigLIP 2 | Apache 2.0 |
 | `models/text-find` | Hugging Face `PaddlePaddle/PP-OCRv5_mobile_det_onnx`, revision `e6f4fa85` | Apache 2.0 |
 | `models/text-read`, `models/letters.json` | Hugging Face `PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx`, revision `89d3a50e` | Apache 2.0 |
-| `models/words.bin`, `types.bin`, `places.bin` | made for this app: the names in `names.js`, `brands.js`, `types.js` and `places.js`, turned into numbers by the SigLIP 2 text model | |
+| `models/text-read-zh`, `models/letters-zh.json` | PyPI `rapidocr` 3.10.1, `PP-OCRv6_rec_small.onnx`; PaddleOCR PP-OCRv6 | Apache 2.0 |
+| `models/words.bin`, `types.bin`, `places.bin`, `home-zh.bin` | made for this app: the names in `names.js`, `brands.js`, `types.js` and `places.js`, and English descriptions of the Chinese things in `zh/names.js`, turned into numbers by the SigLIP 2 text model | |
+
+The traditional characters in `zh/traditional.js` were made with OpenCC (Apache 2.0).
 
 The `onnx-community` files are conversions; the licences above are those of the original projects.
 
