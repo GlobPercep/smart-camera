@@ -44,11 +44,16 @@ const SUMS = {
   'models/text-read-zh': [1, '6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884'],
   'models/letters-zh.json': [0, 'b50d01361bea9087ccb896a6381c1a8334e2af14ae0f1036571bd06cdc3832bf'],
   'models/home-zh.bin': [0, 'aeebdb1a5638eae031b07cb0410a26284ac34a37f06b6e16a5881c51338e6877'],
+  'models/plants': [3, '413de7e9191f5f34688a3b72359fc107e67c4e3ab54ab5811fbe42a85d3a7a9c'],
+  'models/plants.bin': [0, '90c4c942db9697fda5fcbfb0af8f1d2932772461b77e270a6ac747abdc71ff4b'],
+  'models/plants.json': [0, '9444b4d1f05453cf79baf17c7274f9c4132f1c6a258b09819ca80e952db3d71f'],
+  'models/plants-check.bin': [0, '4aa647f4dcc90ea83bb4d950a1a680395b7810802599ff4881205a7ede940c3d'],
 };
 const CLASSES = 366, SIZE = 768;
 // Set by the Chinese app only: { brands: [[print, name]], home: [[name, [kinds it can be]]] }.
 let zh = null;
 let cores = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+let flora = null, floraFiles = null;       // the plant expert, Chinese app only
 let ort, detector, looker, finder, reader, words, places, letters, onGpu = false;
 
 async function load(path, onBytes = () => {}) {
@@ -162,6 +167,24 @@ async function openMore() {
   reader = await open(read, false);
 }
 
+// A third helping for the Chinese app: the plant expert.
+async function fetchPlants() {
+  const tell = n => postMessage({ type: 'plants', n });
+  const [look, prints, names, check] = await Promise.all(['models/plants', 'models/plants.bin', 'models/plants.json', 'models/plants-check.bin'].map(f => load(f, tell)));
+  floraFiles = { look, prints, names: JSON.parse(new TextDecoder().decode(names)), check };
+}
+async function openPlants() {
+  const files = floraFiles, { plantExpert } = await import('./plants.js');
+  floraFiles = null;
+  flora = await plantExpert(files, { open, numbers, put, square, picture: checkPicture }, onGpu);
+}
+// What plant is in this part of the picture? earlier: what former looks at the same plant added up to.
+async function plantIn(source, box, earlier, quick) {
+  let leaf = await flora.print(source, box, quick);
+  if (earlier) leaf = flora.unit(leaf.map((v, i) => v + earlier.print[i] * earlier.n));
+  return { leaf, ...flora.name(leaf) };
+}
+
 /* ---------- finding ---------- */
 
 const pad = new OffscreenCanvas(1, 1), ink = pad.getContext('2d', { willReadFrequently: true });
@@ -230,6 +253,19 @@ for (const { of, names, makes, strict } of TYPES) {
 function addTypes(list, kinds) {
   const from = typeOf.length, rows = list.map((_, i) => TYPE + from + i);
   list.forEach((t, i) => { typeOf.push({ ...t, rows }); for (const k of kinds[i]) typesFor.set(k, [...(typesFor.get(k) || []), rows[i]]); });
+}
+// How much more a picture looks like some plant than like anything else.
+const GREEN = new Set([24, 26]);       // flower, plant
+let greenRows = null;
+function greenness(print) {
+  greenRows ??= new Set([...GREEN].flatMap(k => [k, ...(FINER[k] || []).map(i => FINE + i), ...(typesFor.get(k) || [])]));
+  let green = -1, other = -1;
+  for (let i = 0; i < TYPE + typeOf.length; i++) {
+    if (i >= LOGO && i < TYPE) continue;
+    const s = like(print, i);
+    if (greenRows.has(i)) { if (s > green) green = s; } else if (s > other) other = s;
+  }
+  return green - other;
 }
 const nameAt = i => i < FINE ? THING_NAMES[i] : i < LOGO ? FINE_NAMES[i - FINE] : typeOf[i - TYPE].name;
 // Which of these names it is, and how sure that is from 0 to 1, given that it is one of them. The same name listed twice counts once.
@@ -317,6 +353,10 @@ async function examine(source, looks, careful) {
     let print = await fingerprint(source, look.box);
     if (look.print) print = unit(print.map((v, i) => v + look.print[i] * look.n));
     const out = { id: look.id, print, ...nameIt(print, look), brand: null, words: null };
+    if (flora && look.plant) {
+      out.green = GREEN.has(out.name) || (look.any && greenness(print) > (look.plant === 'asked' ? -0.028 : -0.01));
+      if (out.green || look.plant === 'asked') out.plant = await plantIn(source, look.box, look.leaf, !careful);
+    }
     if (look.any || (out.name !== PERSON && !NO_BRAND.has(out.name))) {
       const logo = logoOn(print);
       let lines = [];
@@ -465,7 +505,7 @@ async function scan(source) {
 /* ---------- jobs from the page ---------- */
 
 const jobs = {
-  init, openMore,
+  init, openMore, openPlants,
   // area: what is on screen. parts: areas to search, as [x, y, w, h] from 0 to 1. looks: things to study in the same picture.
   async find({ bitmap, parts, area, looks = [], careful, want }) {
     const found = [];
@@ -481,9 +521,9 @@ const jobs = {
 let line = Promise.resolve();       // one job at a time
 onmessage = ({ data }) => {
   const go = async () => {
-    try { postMessage({ type: 'done', job: data.job, result: await (data.op === 'fetchMore' ? fetchMore() : jobs[data.op](data)) }); }
+    try { postMessage({ type: 'done', job: data.job, result: await (data.op === 'fetchMore' ? fetchMore() : data.op === 'fetchPlants' ? fetchPlants() : jobs[data.op](data)) }); }
     catch (e) { postMessage({ type: 'failed', job: data.job, message: String(e?.message || e) }); }
     finally { data.bitmap?.close(); }
   };
-  if (data.op === 'fetchMore') go(); else line = line.then(go);     // downloading does not hold up the camera
+  if (data.op === 'fetchMore' || data.op === 'fetchPlants') go(); else line = line.then(go);     // downloading does not hold up the camera
 };

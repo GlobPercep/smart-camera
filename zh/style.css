@@ -66,13 +66,18 @@ body[data-mode=still] #video{visibility:hidden}
 #heroName.longer{font-size:1.700rem}
 #heroAbout{font-size:1.15rem;line-height:1.35;color:var(--soft);text-wrap:balance;overflow-wrap:anywhere}
 #heroAbout:empty,#more:empty,#maybe:empty{display:none}
+/* A plant's card says more, so it gets more room. */
+body.leaf #panel{height:21.500rem;max-height:66vh}
+body.leaf #tell{gap:.3rem}
+#care{line-height:1.35}
+#poison{padding:.15rem .8rem;border-radius:.6rem;background:var(--go);color:var(--on-go);font-size:1.15rem;font-weight:600}
 #maybe{display:flex;flex-wrap:wrap;justify-content:center;gap:.4rem}
 #maybe button{min-height:2.2rem;font-size:1rem;padding:.2rem .8rem}
-#more{font-size:.9rem;color:var(--soft);text-align:center}
+#more,#care{font-size:.9rem;color:var(--soft);text-align:center}
 .dock{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:.6rem}
 .dock button{display:grid;justify-items:center;align-content:center;gap:.25rem;min-height:4.800rem;padding:.4rem .3rem;font-size:1.15rem;font-weight:600;border-radius:1.1rem;white-space:nowrap}
 .dock svg{width:2.100rem;height:2.100rem}
-body:not([data-mode=live]) #stage .live,body:not([data-mode=still]) #stage .still,body.hunting #btnFind,body:not(.hunting) #huntStop,body.hunting #btnRead{display:none}
+body:not([data-mode=live]) #stage .live,body:not([data-mode=still]) #stage .still,body.hunting #btnFind,body:not(.hunting) #huntStop,body.hunting #btnRead,body.hunting #btnPlant{display:none}
 
 #page{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:.7rem;padding:calc(.8rem + var(--safe-t)) calc(.8rem + var(--safe-r)) calc(.7rem + var(--safe-b)) calc(.8rem + var(--safe-l))}
 #page h1{font-size:1.500rem}
@@ -126,6 +131,11 @@ dialog>.main:last-child{position:sticky;bottom:0;box-shadow:0 1.100rem 0 .3rem v
   #panel{height:100%;max-height:none;padding-top:calc(.9rem + var(--safe-t));padding-left:.7rem}
   #stage .dock{grid-auto-flow:row;grid-auto-columns:auto;grid-auto-rows:auto}
   #stage .dock button{grid-auto-flow:column;justify-content:center;align-items:center;gap:.6rem;min-height:3.500rem;font-size:1.400rem}
+  body.leaf #panel{height:100%;max-height:none}
+  body.leaf #stage .dock button{min-height:2.500rem;font-size:1.250rem}
+  body.leaf #stage .dock{gap:.4rem}
+  body.leaf #stage .dock svg{width:1.500rem;height:1.500rem}
+  body.leaf #panel{gap:.4rem;padding-top:calc(.4rem + var(--safe-t))}
   #start:has(#install:not([hidden])){grid-template-columns:minmax(0,17rem) minmax(0,21rem);justify-content:center;align-items:center;gap:2.500rem}
 }
 @media(max-height:560px){.dock button,#stage .dock button{min-height:2.600rem;grid-auto-flow:column;align-items:center}.dock svg{width:1.300rem;height:1.300rem}#heroName,#heroName.short{font-size:2rem}}

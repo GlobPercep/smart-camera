@@ -16,6 +16,7 @@ const MIN_SCORE = 0.46;      // how sure the finder must be before a thing is na
 const MOST_LABELS = 6;       // more than this on the picture is hard to read
 let totalBytes = 35.7e6;     // a first guess; grows if the graphics files are the ones needed
 const MORE_BYTES = 103.8e6;  // what follows in the background: exact names, reading, faces
+const PLANT_BYTES = 68.6e6;  // and last, the plant expert
 
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('dazi.' + k)) ?? d; } catch { return d; } },
@@ -94,7 +95,7 @@ let tracks = [], nextId = 1, stream = null, facing = 'environment', mirror = fal
 let mode = 'start', ready = null, worker = null, job = 0, naming = null;
 let sightings = store.get('seen', {});     // where each taught thing was last seen: { id: { at, place, pic } }
 let session = 0, spot = null, aim = null, auto = store.get('auto', false);
-let smart = null, facesUp = null, smartOn = false, facesOn = false;     // the background half: promises, and whether they are in
+let smart = null, facesUp = null, smartOn = false, facesOn = false, plantsOn = false;     // the background half: promises, and whether they are in
 
 const setMode = m => {
   mode = m; document.body.dataset.mode = m;
@@ -109,7 +110,7 @@ function toast(text, ms = 5000) {
 
 /* ---------- loading the models ---------- */
 
-let gotBytes = 0, moreBytes = 0;
+let gotBytes = 0, moreBytes = 0, plantBytes = 0;
 function progress(n) {
   gotBytes += n;
   list();
@@ -121,7 +122,7 @@ function moreProgress(n) {
 function showMore() {
   const p = Math.min(1, moreBytes / MORE_BYTES), done = smartOn && facesOn;
   $('stage').classList.toggle('whole', done);
-  $('more').textContent = done ? '' : _('识字和详细名称正在下载：') + Math.min(99, Math.floor(p * 100)) + '%';
+  $('more').textContent = done ? plantsOn || plantsNever ? '' : _('认花草的功能正在下载：') + Math.min(99, Math.floor(plantBytes / PLANT_BYTES * 100)) + '%' : _('识字和详细名称正在下载：') + Math.min(99, Math.floor(p * 100)) + '%';
 }
 async function fetchCounted(url) {
   const res = await fetch(url);
@@ -152,6 +153,7 @@ async function loadThings(noGpu = false, oneCore = false) {
     if (data.type === 'size') { totalBytes = data.n; return; }
     if (data.type === 'bytes') return progress(data.n);
     if (data.type === 'more') return moreProgress(data.n);
+    if (data.type === 'plants') { plantBytes += data.n; return moreProgress(0); }
     const w = waiting.get(data.job); waiting.delete(data.job);
     if (data.type === 'done') w?.ok(data.result); else w?.no(new Error(data.message));
   };
@@ -168,6 +170,19 @@ async function loadSmart() {
   for (let wait = 4000; ; wait = Math.min(60000, wait * 2)) {
     try { await ask('fetchMore'); await ask('openMore'); smartOn = true; showMore(); return; }
     catch (e) { console.warn('Brands and exact names did not load yet:', e); if (worker !== mine) return; await freshen(e).catch(() => {}); $('more').textContent = _('没有网络，识字功能连上网再下载'); await nap(wait); }
+  }
+}
+// Last of all the plant expert, so that everything else is ready sooner.
+let plantsNever = false;
+async function loadPlants() {
+  const mine = worker;
+  for (let wait = 4000; worker === mine && !plantsOn; wait = Math.min(60000, wait * 2)) {
+    try { await ask('fetchPlants'); await ask('openPlants'); plantsOn = true; for (const t of tracks) if (GREEN.has(t.name)) t.looks = 0; if (mode === 'live') guess = hunch = null; showMore(); return; }
+    catch (e) {
+      console.warn('The plant expert did not load yet:', e); plantBytes = 0;
+      if (/wrong answers/.test(e.message)) { plantsNever = true; return showMore(); }
+      await freshen(e).catch(() => {}); if (smartOn && facesOn) $('more').textContent = _('没有网络，认花草的功能连上网再下载'); await nap(wait);
+    }
   }
 }
 async function loadFacesKept() {
@@ -196,7 +211,7 @@ function load() {
   if (ready) return ready;
   $('stage').classList.add('waiting');
   ready = loadThings();
-  ready.then(() => { $('stage').classList.remove('waiting'); listKey = ''; list(); showMore(); smart = loadSmart(); facesUp ??= loadFacesKept(); }, e => {
+  ready.then(() => { $('stage').classList.remove('waiting'); listKey = ''; list(); showMore(); smart = loadSmart(); smart.then(loadPlants); facesUp ??= loadFacesKept(); }, e => {
     ready = null; gotBytes = 0; worker?.terminate(); worker = null;
     $('stage').classList.remove('waiting');
     console.warn(e); toast(_('没准备好。请看看网络通不通，再点“开始”。'), 12000); if (mode === 'live') close();
@@ -294,11 +309,13 @@ function whatIs(print) {
   return { id: ranked[0].t.id, s: ranked[0].s };
 }
 function learn(seen, instant) {
-  for (const { id, print, name, exact, maybe, brand, words } of seen) {
+  for (const { id, print, name, exact, maybe, brand, words, plant } of seen) {
     const t = tracks.find(t => t.id === id);
     if (!t) continue;
     t.print = print; t.better = name; t.exact = exact; t.studied ||= instant; t.maybe = maybe; t.looks++; t.lookedAt = performance.now();
     if (words) t.words = words;
+    // A plant's own expert outranks the general one. Its looks add up too.
+    if (plant) { t.plant = plant; t.leaf = { print: plant.leaf, n: Math.min(8, (t.leaf?.n || 0) + 1) }; t.exact = null; } else if (!GREEN.has(name)) t.plant = null;
     // Print is believed at once. A logo seen live has to be seen twice.
     if (brand?.how === 'print' || (brand && (instant || t.hunch === brand.name) && t.brand?.how !== 'print')) t.brand = brand;
     else if (!brand && t.brand?.how === 'logo' && !t.hunch) t.brand = null;
@@ -318,7 +335,8 @@ function learn(seen, instant) {
   for (const t of tracks) if (t.mine && best.get(t.mine) !== t) t.mine = null;
 }
 const canRead = t => !NO_BRAND.has(t.better ?? t.name);
-const asLook = (t, read) => ({ id: t.id, box: t.box, name: t.name, near: t.near, print: t.print, n: Math.min(t.looks, mode === 'still' ? 1 : 5), read });
+const GREEN = new Set([24, 26]);     // flower, plant
+const asLook = (t, read) => ({ plant: plantsOn && (t === aim || t === chosen), leaf: t.leaf, id: t.id, box: t.box, name: t.name, near: t.near, print: t.print, n: Math.min(t.looks, mode === 'still' ? 1 : 5), read });
 // What is being aimed at gets two looks first, then whatever was examined least; settled things get another look every few seconds.
 function toLook(n) {
   if (!smartOn) return [];
@@ -384,17 +402,17 @@ function toGuess(area) {
   const g = geometry(), side = Math.min(g.vw, g.vh - g.above - g.below) * 0.62, w = side / g.w, h = side / g.h, x = (g.vw / 2 - g.x) / g.w, y = ((g.above + g.vh - g.below) / 2 - g.y) / g.h;
   const read = now - guessRead > 2500;
   if (read) guessRead = now;
-  return { id: 0, any: true, read, box: [Math.max(0, x - w / 2), Math.max(0, y - h / 2), w, h] };
+  return { id: 0, any: true, plant: plantsOn, read, box: [Math.max(0, x - w / 2), Math.max(0, y - h / 2), w, h] };
 }
 function takeGuess(look, seen) {
   if (aim || !seen || hunt) return;
   // A name is said when two looks in a row agree, or one is very clear. Printed brands are believed at once and kept while looking.
-  const name = seen.clear ? seen.exact : null, agreed = name && (name === hunch || seen.sure > 0.15), print = seen.brand?.how === 'print' ? seen.brand : null, now = performance.now();
+  const leaf = seen.plant, name = leaf ? leaf.latin || 'Plant' : seen.clear ? seen.exact : null, agreed = name && (name === hunch || (leaf ? leaf.sure > 0.9 : seen.sure > 0.15)), print = seen.brand?.how === 'print' ? seen.brand : null, now = performance.now();
   hunch = name;
   if (guess && now - guess.seenAt > 4000) guess = null;
   if (!agreed && !print) return;
   guess ??= newTrack('guess', { name: 'Something', box: look.box, score: 1 }, 9);
-  if (agreed) guess.name = guess.exact = name;
+  if (agreed) { guess.plant = leaf || null; guess.name = leaf ? 'Plant' : name; guess.exact = leaf ? null : name; }
   if (print || (seen.brand && !guess.brand)) guess.brand = print || seen.brand;
   if (seen.words) guess.words = seen.words;
   guess.seenAt = now; guess.box = look.box;
@@ -643,11 +661,20 @@ const isPerson = t => t.name === PERSON;
 const person = t => t.who && people.find(p => p.id === t.who);
 const plain = t => zhName(typeof t.name === 'number' ? THING_NAMES[t.better ?? t.name] : t.name);
 const given = t => things.find(x => x.id === t.mine)?.name;
+// Plants come from the plant expert with both kinds of characters: [simplified, traditional].
+const ofPair = p => p[choice.script === 't' ? 1 : 0] || p[0];
+const plantName = p => p.level === 'kind' ? ofPair(p.name) : ofPair(p.name) + _(p.level === 'genus' ? '类植物' : '植物');
+const plantGuesses = t => (t.plant?.maybe || []).map(m => ofPair(m.name)).filter((n, i, all) => n !== nameOf(t) && all.indexOf(n) === i);
+// 'yes' for a poisonous plant, 'maybe' when one of the likely ones is.
+const poison = t => !t?.plant || t.mine || t.notPlant ? '' : t.plant.level && t.plant.toxic ? 'yes' : t.plant.maybe.some(m => m.toxic && m.share > 0.08) ? 'maybe' : '';
+const POISON = { yes: '有毒，不要入口', maybe: '可能有毒，不要入口' };
 const NEW_FACE = '还没存名字的人';
 const nameOf = t => {
   if (t.kind === 'face') return person(t)?.name || _(NEW_FACE);
   if (isSpot(t)) return hunt?.name || '';
   if (given(t)) return given(t);
+  if (t.plant?.level) return plantName(t.plant);
+  if (t.plant && t.name === 'Something') return _('花草');
   const name = t.exact ? zhName(t.exact) : plain(t), brand = t.brand && zhBrand(t.brand.name);
   if (brand && t.name === 'Something' && !t.exact) return brand;
   return brand && !name.includes(brand) && !zhName(t.exact || '').startsWith(brand) ? joined(brand, name) : name;
@@ -655,10 +682,12 @@ const nameOf = t => {
 const bare = w => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const saysOn = t => (t.words || []).filter(w => !t.brand || (bare(w) !== bare(t.brand.name) && bare(w) !== bare(zhBrand(t.brand.name))));
 // Close, but not sure enough to say so outright.
-const perhaps = t => t.kind === 'thing' && !t.exact && !t.mine && t.looks > 1 && t.maybe[0] ? zhName(t.maybe[0]) : '';
+const perhaps = t => t.plant ? (t.plant.level || t.mine ? '' : plantGuesses(t)[0] || '') : t.kind === 'thing' && !t.exact && !t.mine && t.looks > 1 && t.maybe[0] ? zhName(t.maybe[0]) : '';
 // The second line under a name.
 function moreAbout(t) {
   if (t.kind === 'face') return person(t) ? '' : _('点一下脸，可以存名字');
+  if (t.plant?.level && !t.mine) return poison(t) ? '' : t.plant.level === 'kind' ? ofPair(t.plant.family) : _('具体品种还不能确定');
+  if (t.plant && !t.mine && t === chosen) return _(plantGuesses(t).length ? '拿不准，可能是下面几种' : '拿不准，请靠近花或叶子再试');
   const says = saysOn(t), maybe = perhaps(t);
   if (says.length) return `${_('上面写着：')}${says.join(' ').slice(0, 40)}`;
   if (maybe && maybe !== nameOf(t) && t !== chosen) return `${_('可能是')}${maybe}`;
@@ -667,7 +696,13 @@ function moreAbout(t) {
 // The same, as a person would say it.
 function spoken(t) {
   if (t.kind === 'face') return person(t) ? `${_('这是')}${person(t).name}。` : _('这个人还没有存名字。');
+  if (t.notPlant) return _('这不像花草。请对准一株花草，再试一次。');
   if (t.unsure) return _('这个我认不准。');
+  if (t.plant && !t.mine) {
+    const p = t.plant, warn = { yes: _('这种植物有毒，不要入口。'), maybe: _('它可能有毒，不要入口。') }[poison(t)] || '', guesses = plantGuesses(t).slice(0, 2);
+    if (p.level) return `${_('这是')}${plantName(p)}` + (p.level === 'kind' ? `${ofPair(p.family) ? '，' + ofPair(p.family) : ''}。` : `。${_('具体品种还不能确定')}。`) + warn;
+    if (guesses.length) return `${_('这种花草我拿不准。')}${_('可能是')}${guesses.join(_('，也可能是'))}。` + warn;
+  }
   const says = saysOn(t), maybe = perhaps(t);
   return `${_('这是')}${nameOf(t)}。` + (says.length ? `${_('上面写着：')}${says.join('，')}。` : maybe && maybe !== nameOf(t) ? `${_('可能是')}${maybe}。` : '');
 }
@@ -805,13 +840,17 @@ const huntHint = () => !smartOn && !hunt.classes.size ? _('还在准备，请稍
 function hero() {
   const waitingNow = $('stage').classList.contains('waiting'), t = mode === 'still' ? chosen : aim || guess;
   const [name, about] = waitingNow ? [`${Math.min(99, Math.floor(gotBytes / totalBytes * 100))}%`, _('正在准备，只有第一次要等')]
-    : mode === 'still' ? t ? [t.unsure ? _('这个我认不准') : nameOf(t), t.pending ? _('正在仔细看…') : t.unsure ? _('可以点“起名字”告诉我') : moreAbout(t)] : [_(looking ? '正在看…' : '没认出来'), looking ? '' : _('请靠近一点，再试一次')]
+    : mode === 'still' ? t ? [t.notPlant ? _('这不像花草') : t.unsure ? _('这个我认不准') : nameOf(t), t.pending ? _('正在仔细看…') : t.notPlant ? _('请对准一株花草，再试一次') : t.unsure ? _('可以点“起名字”告诉我') : moreAbout(t)] : [_(looking ? '正在看…' : '没认出来'), looking ? '' : _('请靠近一点，再试一次')]
     : hunt && (slipped() || !t) ? hunt.found && hunt.box ? [hunt.name, _(slipped() ? '跟着箭头转回去' : '刚才就在这里')] : [_('正在找') + hunt.name, huntHint()]
     : t ? [nameOf(t), hunt ? _('找到了！') : moreAbout(t)] : [_(ready ? '请对准一样东西' : ''), ''];
   $('hero').disabled = !t || waitingNow || mode === 'still';
   if ($('heroName').textContent !== name) { $('heroName').textContent = name; $('heroName').className = [...name].length > 14 ? 'longer' : [...name].length > 8 ? 'long' : [...name].length < 5 ? 'short' : ''; }
   $('heroAbout').textContent = about;
   if (!t || !(mode === 'still') || t.mine) $('maybe').replaceChildren();
+  const harm = poison(t);
+  $('poison').hidden = !harm; $('poison').textContent = _(POISON[harm] || '');
+  $('care').hidden = !(mode === 'still' && t?.plant && !t.mine && !t.notPlant);
+  document.body.classList.toggle('leaf', !$('care').hidden);
   // Said by itself, if that is switched on, once the name has settled.
   if (!auto || mode !== 'live' || hunt || waitingNow || document.querySelector('dialog[open]')) return;
   const now = performance.now();
@@ -976,7 +1015,7 @@ async function tapped(e) {
   // Nothing labelled there: try three sizes around the point and keep the clearest answer.
   const s = session, W = still.width, H = still.height, looks = [0.2, 0.36, 0.6].map((k, id) => {
     const side = Math.min(W, H) * k, w = side / W, h = side / H;
-    return { id, any: true, read: id === 1, box: [Math.min(Math.max(p.x - w / 2, 0), 1 - w), Math.min(Math.max(p.y - h / 2, 0), 1 - h), w, h] };
+    return { id, any: true, plant: plantsOn, read: id === 1, box: [Math.min(Math.max(p.x - w / 2, 0), 1 - w), Math.min(Math.max(p.y - h / 2, 0), 1 - h), w, h] };
   });
   chosen = null; looking = true; list();
   try {
@@ -985,15 +1024,40 @@ async function tapped(e) {
     // The tightest look that gives a clear answer wins: a wide one tends to name the wall behind.
     const best = seen.find(v => v.clear) || [...seen].sort((a, b) => b.sure - a.sure)[0], sure = best.clear;
     const t = newTrack('thing', { name: 'Something', box: looks[best.id].box, score: 1 }, 9);
-    Object.assign(t, { print: best.print, maybe: sure ? best.maybe : [best.exact, ...best.maybe], exact: sure ? best.exact : null, brand: seen.map(v => v.brand).find(Boolean) || null, words: seen[1].words, readAt: 1, looks: 1, unsure: !sure, byTap: true });
+    Object.assign(t, { print: best.print, plant: null, maybe: sure ? best.maybe : [best.exact, ...best.maybe], exact: sure ? best.exact : null, brand: seen.map(v => v.brand).find(Boolean) || null, words: seen[1].words, readAt: 1, looks: 1, unsure: !sure, byTap: true });
     if (t.brand && !sure) t.unsure = false;
-    learn([{ ...best, id: t.id }], true); looking = false;
+    const leaf = seen.filter(v => v.plant).sort((a, b) => b.plant.sure - a.plant.sure)[0];
+    learn([{ ...best, id: t.id, plant: leaf?.plant }], true); looking = false;
+    if (t.plant?.level || (t.plant && plantGuesses(t).length)) t.unsure = false;
     tracks.push(t); return inspect(t);
   } catch (e) { console.warn(e); toast(_('没认出来，请再点一次。')); }
   finally { looking = false; list(); }
 }
 for (const el of [video, still]) el.addEventListener('click', tapped);
 
+// Flowers, trees, houseplants, crops and weeds: the plant expert studies what is in the middle.
+let warnedPlants = false;
+async function nameFlower() {
+  if (looking || $('stage').classList.contains('waiting') || (mode !== 'still' && !video.videoWidth)) return;
+  if (!plantsOn) { const text = _('认花草的功能还在下载，请稍等。'); toast(text); return say(text); }
+  const near = mode === 'still' ? chosen : aim, leafy = near?.kind === 'thing' && GREEN.has(near.better ?? near.name) ? near : null;
+  if (mode === 'live') await shoot();
+  const s = session, box = leafy ? leafy.box : [0, 0, 1, 1];
+  chosen = null; looking = true; list(); say(_('正在看花草，请稍等。'));
+  try {
+    const [v] = await lookAt(still, [{ id: 0, any: true, plant: 'asked', leaf: leafy?.leaf, box }]);
+    if (s !== session) return;
+    const t = newTrack('thing', { name: 'Something', box, score: 1 }, 9);
+    Object.assign(t, { readAt: 1, looks: 1, byTap: true });
+    learn([{ ...v, id: t.id, name: 'Something', exact: null, maybe: [], brand: null }], true); tracks = leafy ? [...tracks.filter(o => o !== leafy), t] : [t];
+    t.print = v.print; t.plant = v.plant; t.exact = null; t.maybe = []; t.notPlant = !v.green; t.unsure = !v.green || (!v.plant.level && !plantGuesses(t).length);
+    looking = false; chosen = t; card();
+    const careful = !t.unsure && !warnedPlants;
+    warnedPlants ||= careful;
+    say([spoken(t), careful && _('请不要只凭这个结果，去吃野菜、野果或草药。')]);
+  } catch (e) { console.warn(e); toast(_('没认出来，请再点一次。')); }
+  finally { if (s === session) looking = false; list(); }
+}
 async function inspect(t) {
   if (mode === 'live') await shoot();       // the boxes move along with the picture, so t still points at its thing
   if (mode !== 'still') return;
@@ -1013,12 +1077,23 @@ function card() {
   const t = chosen;
   $('btnTeach').hidden = !t; list();
   if (!t || t.mine) return;
+  if (t.plant && !t.notPlant) {
+    const names = plantGuesses(t).slice(0, 3);
+    return $('maybe').replaceChildren(...(t.pending ? [] : names.map(n => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = n + '？';
+      b.onclick = () => { t.plant = { ...t.plant, ...t.plant.maybe.find(m => ofPair(m.name) === n), level: 'kind', maybe: t.plant.maybe.map(m => ({ ...m, share: ofPair(m.name) === n ? 1 : 0.05 })) }; card(); say(spoken(t)); };
+      return b;
+    })));
+  }
   const now = nameOf(t), others = [...new Set(t.maybe.map(zhName))].filter(n => n && !now.includes(n)).slice(0, 3);
   $('maybe').replaceChildren(...(t.pending ? [] : others.map(n => {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = n + '？';
     b.onclick = () => { t.exact = t.maybe.find(m => zhName(m) === n); t.unsure = false; card(); say(spoken(t)); };
     return b;
   })));
+  if (t.unsure && plantsOn && !t.notPlant && !t.pending) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = _('是花草吗？'); b.onclick = nameFlower; $('maybe').append(b);
+  }
 }
 // A photo from the library gets one careful pass over everything in it.
 async function lookAtStill() {
@@ -1038,10 +1113,10 @@ async function lookAtStill() {
     const main = tracks.filter(t => t.kind === 'thing' && t.name !== PERSON).sort((a, b) => size(b) - size(a));
     if (main[0]) { await smart; if (s !== session) return; learn(await lookAt(still, main.slice(0, 8).map(t => asLook(t, false))), true); if (s !== session) return; looking = false; return inspect(main[0]); }
     await smart; if (s !== session) return;
-    const box = [0.05, 0.05, 0.9, 0.9], [v] = await lookAt(still, [{ id: 0, any: true, read: true, box }]);
+    const box = [0.05, 0.05, 0.9, 0.9], [v] = await lookAt(still, [{ id: 0, any: true, plant: plantsOn, read: true, box }]);
     if (s !== session) return;
     looking = false;
-    const t = Object.assign(newTrack('thing', { name: 'Something', box, score: 1 }, 9), { print: v.print, exact: v.clear ? v.exact : null, maybe: v.clear ? v.maybe : [v.exact, ...v.maybe], brand: v.brand, words: v.words, looks: 1, unsure: !v.clear && !v.brand, byTap: true });
+    const t = Object.assign(newTrack('thing', { name: 'Something', box, score: 1 }, 9), { print: v.print, plant: v.plant || null, exact: v.clear ? v.exact : null, maybe: v.clear ? v.maybe : [v.exact, ...v.maybe], brand: v.brand, words: v.words, looks: 1, unsure: !v.clear && !v.brand && !v.plant, byTap: true });
     tracks.push(t); inspect(t);
   } catch (e) { console.warn(e); toast(_('这张照片没认出来，请换一张。')); }
   finally { if (s === session) { looking = false; list(); } }
@@ -1136,6 +1211,7 @@ const tryVoice = () => say(_('您好，我会这样读给您听。'));
 $('btnCamera').onclick = () => { say(_('请对准一样东西。')); startCamera(); };       // speaking on a tap also allows speaking later on
 $('btnTalk').onclick = sayNow;
 $('btnRead').onclick = readScene;
+$('btnPlant').onclick = nameFlower;
 $('btnBack').onclick = $('pageBack').onclick = back;
 $('pageTalk').onclick = () => { const rows = [...$('lines').querySelectorAll('button')]; if (talking) hush(); else if (rows.length) readFrom(rows); else say($('pageTitle').textContent + '。' + $('pageNote').textContent); };
 $('pageSnap').onclick = () => { hush(); $('snap').click(); };

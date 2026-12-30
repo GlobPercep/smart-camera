@@ -35,7 +35,7 @@
     <div class="pick" data-set="script" role="group" data-l="文字"><button data-v="s">简体字</button><button data-v="t">繁體字</button></div>
     <div class="pick" data-set="voice" role="group" data-l="声音"><button data-v="zh-CN" data-t>普通话</button><button data-v="zh-HK" data-t>粤语</button></div>
     <button id="btnCamera" class="main huge" data-t>开始</button>
-    <p id="startNote" class="note" role="status" data-t>第一次打开要下载约170兆，请连上无线网。看到的画面只留在这台设备上。</p>
+    <p id="startNote" class="note" role="status" data-t>第一次打开要下载约240兆，请连上无线网。看到的画面只留在这台设备上。</p>
   </section>
 </main>
 
@@ -53,12 +53,15 @@
   <section id="panel">
     <div id="tell">
       <button id="hero"><span id="heroName"></span><span id="heroAbout"></span></button>
+      <p id="poison" hidden></p>
       <div id="maybe"></div>
+      <p id="care" class="note" hidden data-t>只供参考。请不要只凭这个结果去吃野菜、野果或草药。</p>
       <p id="more" role="status"></p>
     </div>
     <nav class="dock">
       <button id="btnTalk" class="main"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/><path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"/></svg><span></span></button>
       <button id="btnRead"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5.500A1.500 1.500 0 0 1 5.500 4H8M16 4h2.500A1.500 1.500 0 0 1 20 5.500V8M20 16v2.500a1.500 1.500 0 0 1-1.500 1.500H16M8 20H5.500A1.500 1.500 0 0 1 4 18.500V16M8 9h8M12 9v7.500M9.500 16.500h5"/></svg><span data-t>读文字</span></button>
+      <button id="btnPlant" class="live"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.500" r="2"/><path d="M12 6.500a2.600 2.600 0 1 1 1.900 3.100M13.900 7.900a2.600 2.600 0 1 1-1.900 2.700M12 10.600a2.600 2.600 0 1 1-1.900-2.700M10.100 9.600A2.600 2.600 0 1 1 12 6.500M12 13v8M12 19.500c-3 0-4.500-1.500-5-3.500 2.600-.2 4.400 1 5 3.500zM12 18c.4-2.300 2-3.600 4.800-3.500-.4 2-1.800 3.500-4.800 3.500z"/></svg><span data-t>认花草</span></button>
       <button id="btnFind" class="live"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L20.500 20.500"/></svg><span data-t>找东西</span></button>
       <button id="huntStop" class="live"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg><span data-t>不找了</span></button>
       <button id="btnTeach" class="still"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l1-4L16.500 4.500l3 3L9 18z"/></svg><span data-t>起名字</span></button>

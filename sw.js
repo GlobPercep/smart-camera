@@ -1,6 +1,6 @@
 // Keeps the app usable offline. Raise VERSION when a file in lib/ or models/ changes; new files need nothing.
 const VERSION = 'smart-camera-4';
-const RELEASE = 6;       // raise with every change to the app, so that installed copies notice it
+const RELEASE = 7;       // raise with every change to the app, so that installed copies notice it
 
 const SHELL = ['./', 'style.css', 'app.js', 'names.js', 'brands.js', 'places.js', 'types.js', 'things-worker.js', 'app.webmanifest', 'lib/sora.woff2', 'icons/icon-192.png'];
 
